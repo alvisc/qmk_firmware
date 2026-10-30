@@ -24,6 +24,16 @@ static volatile uint8_t last_scanned_mux;
 static volatile uint8_t last_nonzero_channels;
 static volatile uint32_t completed_scan_frames;
 
+#define MBI_SCAN_TIMER_FREQUENCY 1000000U
+#define MBI_SCAN_TIMER_INTERVAL  1000U
+
+static void mbi_scan_timer_cb(GPTDriver *gptp);
+
+static const GPTConfig mbi_scan_timer_config = {
+    .frequency = MBI_SCAN_TIMER_FREQUENCY,
+    .callback  = mbi_scan_timer_cb,
+};
+
 __attribute__((used)) void mbi_shift_data(uint16_t data, uint8_t shift_amount) {
     while (shift_amount-- > 0) {
         mbi_io_wait;
@@ -212,29 +222,14 @@ __attribute__((used)) void mbi_scan_frame(void) {
     }
 }
 
-OSAL_IRQ_HANDLER(NUC121_TIM4_HANDLER) {
-    OSAL_IRQ_PROLOGUE();
-    *(volatile uint32_t *)0x40110028UL = 1;
+static void mbi_scan_timer_cb(GPTDriver *gptp) {
+    (void)gptp;
     mbi_scan_frame();
-    OSAL_IRQ_EPILOGUE();
 }
 
 static void mbi_init_scan_timer(void) {
-    volatile uint32_t *clksel1 = (volatile uint32_t *)0x50000214UL;
-    volatile uint32_t *apbclk0 = (volatile uint32_t *)0x50000208UL;
-    volatile uint32_t *iprst1  = (volatile uint32_t *)0x5000000CUL;
-    volatile uint32_t *timer3  = (volatile uint32_t *)0x40110020UL;
-
-    *clksel1 = (*clksel1 & ~(0x7UL << 20)) | (0x2UL << 20);
-    *apbclk0 |= 1UL << 5;
-    *iprst1 |= 1UL << 5;
-    *iprst1 &= ~(1UL << 5);
-
-    timer3[0] = 47UL | (1UL << 27) | (1UL << 29) | (1UL << 31);
-    timer3[1] = 1000UL;
-    timer3[2] = 1;
-    nvicEnableVector(NUC121_TIM4_NUMBER, 8);
-    timer3[0] |= 1UL << 30;
+    gptStart(&GPTD3, &mbi_scan_timer_config);
+    gptStartContinuous(&GPTD3, MBI_SCAN_TIMER_INTERVAL);
 }
 
 __attribute__((used)) void mbi_set_color(int index, uint8_t red, uint8_t green, uint8_t blue) {
@@ -300,7 +295,7 @@ void mbi_housekeeping(void) {
     static uint32_t last_report;
     if (timer_elapsed32(last_report) >= 250) {
         last_report = timer_read32();
-        SEGGER_RTT_printf(0, "MBI frame=%lu mux=%u nonzero=%u RGB0=%04x/%04x/%04x MBIA5042_PWRCTRL_PIN=%u CLKSEL1=%08lx T3CTL/CMP/CNT=%08lx/%08lx/%08lx\r\n",
+        SEGGER_RTT_printf(0, "MBI frame=%lu mux=%u nonzero=%u RGB0=%04x/%04x/%04x MBIA5042_PWRCTRL_PIN=%u GPT3 interval/counter=%u/%u\r\n",
                           (unsigned long)completed_scan_frames,
                           last_scanned_mux,
                           last_nonzero_channels,
@@ -308,10 +303,8 @@ void mbi_housekeeping(void) {
                           led_buffers[1][0].green,
                           led_buffers[1][0].blue,
                           gpio_read_pin(MBIA5042_PWRCTRL_PIN),
-                          (unsigned long)*(volatile uint32_t *)0x50000214UL,
-                          (unsigned long)*(volatile uint32_t *)0x40110020UL,
-                          (unsigned long)*(volatile uint32_t *)0x40110024UL,
-                          (unsigned long)*(volatile uint32_t *)0x4011002CUL);
+                          gptGetIntervalX(&GPTD3),
+                          gptGetCounterX(&GPTD3));
     }
 #endif
 }

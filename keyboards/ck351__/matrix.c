@@ -33,14 +33,7 @@
  * Original NUC121 firmware GPIO setup observed from the dump:
  *   - row/scan lines: push-pull outputs, driven LOW when idle
  *   - sensor columns: digital inputs, no pull-ups, no quasi mode
- *
- * NUC121 GPIO MODE field values, two bits per pin.
  */
-#define CK351_GPIO_MODE_INPUT       0U
-#define CK351_GPIO_MODE_OUTPUT      1U
-#define CK351_GPIO_MODE_OPEN_DRAIN  2U
-#define CK351_GPIO_MODE_QUASI       3U
-
 #if MATRIX_ROWS != 6
 #    error "CK351 optical matrix requires MATRIX_ROWS == 6"
 #endif
@@ -53,72 +46,44 @@
 #    error "CK351 optical matrix requires a 32-bit matrix_row_t"
 #endif
 
-typedef struct {
-    GPIO_T  *port;
-    uint8_t  pin;
-} ck351_gpio_t;
-
 /* Row order from the original firmware table at 0x000073d4. */
-static const ck351_gpio_t row_pins[MATRIX_ROWS] = {
-    {PC, 5}, /* row 0: function-key row */
-    {PC, 4}, /* row 1: number row */
-    {PB, 4}, /* row 2: Tab/QWERTY row */
-    {PB, 5}, /* row 3: Caps/ASDF row */
-    {PB, 6}, /* row 4: Shift/ZXCV row */
-    {PB, 7}, /* row 5: modifier/space row */
+static const pin_t row_pins[MATRIX_ROWS] = {
+    C5, /* row 0: function-key row */
+    C4, /* row 1: number row */
+    B4, /* row 2: Tab/QWERTY row */
+    B5, /* row 3: Caps/ASDF row */
+    B6, /* row 4: Shift/ZXCV row */
+    B7, /* row 5: modifier/space row */
 };
 
 /* Column order from the original firmware table at 0x0000741c. */
-static const ck351_gpio_t col_pins[MATRIX_COLS] = {
-    {PE,  2}, /* col  0 */
-    {PC, 13}, /* col  1 */
-    {PC, 12}, /* col  2 */
-    {PC, 11}, /* col  3 */
-    {PC, 10}, /* col  4 */
-    {PE,  1}, /* col  5 */
-    {PC,  9}, /* col  6 */
-    {PC,  8}, /* col  7 */
-    {PA, 15}, /* col  8 */
-    {PE,  0}, /* col  9 */
-    {PA, 14}, /* col 10 */
-    {PA, 13}, /* col 11 */
-    {PA, 12}, /* col 12 */
-    {PD,  0}, /* col 13 */
-    {PD,  1}, /* col 14 */
-    {PD,  2}, /* col 15 */
-    {PD,  3}, /* col 16 */
-    {PD,  4}, /* col 17 */
-    {PD,  5}, /* col 18 */
-    {PB, 15}, /* col 19 */
-    {PF,  0}, /* col 20 */
-    {PF,  1}, /* col 21 */
+static const pin_t col_pins[MATRIX_COLS] = {
+    PAL_LINE(PE, 2), /* col  0 */
+    C13, /* col  1 */
+    C12, /* col  2 */
+    C11, /* col  3 */
+    C10, /* col  4 */
+    PAL_LINE(PE, 1), /* col  5 */
+    C9,  /* col  6 */
+    C8,  /* col  7 */
+    A15, /* col  8 */
+    PAL_LINE(PE, 0), /* col  9 */
+    A14, /* col 10 */
+    A13, /* col 11 */
+    A12, /* col 12 */
+    D0,  /* col 13 */
+    D1,  /* col 14 */
+    D2,  /* col 15 */
+    D3,  /* col 16 */
+    D4,  /* col 17 */
+    D5,  /* col 18 */
+    B15, /* col 19 */
+    F0,  /* col 20 */
+    F1,  /* col 21 */
 };
 
-static inline uint32_t pin_mask(uint8_t pin) {
-    return 1UL << pin;
-}
-
-/*
- * QMK's NUC121 headers provide PIN_MODE_* constants but do not expose the
- * vendor BSP function GPIO_SetMode(). Each GPIO pin occupies two bits in
- * GPIO_T::MODE, so configure the mode directly.
- */
-static inline void gpio_set_mode(GPIO_T *port, uint8_t pin, uint32_t mode) {
-    const uint32_t shift = (uint32_t)pin * 2U;
-    const uint32_t mask  = 0x3UL << shift;
-
-    port->MODE = (port->MODE & ~mask) | ((mode & 0x3UL) << shift);
-}
-
 static inline void row_write(uint8_t row, bool high) {
-    const ck351_gpio_t *gpio = &row_pins[row];
-
-    /* DOUT avoids a read-modify-write on the complete PIN register. */
-    if (high) {
-        gpio->port->DOUT |= pin_mask(gpio->pin);
-    } else {
-        gpio->port->DOUT &= ~pin_mask(gpio->pin);
-    }
+    gpio_write_pin(row_pins[row], high);
 }
 
 static void all_rows_low(void) {
@@ -131,10 +96,8 @@ static matrix_row_t read_columns(void) {
     matrix_row_t result = 0;
 
     for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
-        const ck351_gpio_t *gpio = &col_pins[col];
-
         /* Sensor signals were confirmed active HIGH with Tab/Q/W/E. */
-        if ((gpio->port->PIN & pin_mask(gpio->pin)) != 0) {
+        if (gpio_read_pin(col_pins[col])) {
             result |= ((matrix_row_t)1U << col);
         }
     }
@@ -154,6 +117,7 @@ void matrix_init_custom(void) {
 #endif
 
 
+    /* Match the working CK351 pinmux: set only PB6/PB7 rows and PF0/PF1 columns. */
     SYS->GPB_MFPL =
         (SYS->GPB_MFPL & ~(SYS_GPB_MFPL_PB6MFP_Msk | SYS_GPB_MFPL_PB7MFP_Msk)) |
         SYS_GPB_MFPL_PB6MFP_GPIO | SYS_GPB_MFPL_PB7MFP_GPIO;
@@ -171,16 +135,13 @@ void matrix_init_custom(void) {
     all_rows_low();
 
     for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
-        const ck351_gpio_t *gpio = &row_pins[row];
-        gpio_set_mode(gpio->port, gpio->pin, CK351_GPIO_MODE_OUTPUT);
+        gpio_set_pin_output(row_pins[row]);
     }
 
     for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
-        const ck351_gpio_t *gpio = &col_pins[col];
-
         /* Original FW config: sensor inputs, not quasi-bidirectional. */
-        gpio->port->DOUT &= ~pin_mask(gpio->pin);
-        gpio_set_mode(gpio->port, gpio->pin, CK351_GPIO_MODE_INPUT);
+        gpio_write_pin_low(col_pins[col]);
+        gpio_set_pin_input(col_pins[col]);
     }
 
 }

@@ -23,11 +23,12 @@ MCU_STARTUP = NUC121
 
 # EEPROM backend
 EEPROM_DRIVER = custom
-OPT_DEFS += -DNUC121_USB_WORKAROUND=TRUE
+OPT_DEFS += -DDEBOUNCE=1
 
 # Optical matrix
 CUSTOM_MATRIX = lite
 SRC += matrix.c
+SRC += ck351.c
 
 # MBI5042 driver, LED mapping, and startup LED state.
 SRC += mbi.c
@@ -38,12 +39,12 @@ SRC += eeprom_custom.c
 
 # Features
 DEBOUNCE_TYPE = sym_defer_pk
-BOOTMAGIC_ENABLE = no
-MOUSEKEY_ENABLE = no
-EXTRAKEY_ENABLE = no
-CONSOLE_ENABLE = no
-COMMAND_ENABLE = no
-NKRO_ENABLE = no
+BOOTMAGIC_ENABLE = yes
+MOUSEKEY_ENABLE = yes
+EXTRAKEY_ENABLE = yes
+CONSOLE_ENABLE = yes
+COMMAND_ENABLE = yes
+NKRO_ENABLE = yes
 RGB_MATRIX_ENABLE = yes
 NO_USB_STARTUP_CHECK = yes
 RAW_ENABLE = yes
