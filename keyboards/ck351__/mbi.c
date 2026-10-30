@@ -1,0 +1,325 @@
+// Copyright (c) 2024 Hansem Ro <hansemro@outlook.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <string.h>
+#include "quantum.h"
+#include "mbi.h"
+
+#ifdef CK351_DEBUG_RTT
+#    include "SEGGER_RTT.h"
+#endif
+
+static const pin_t mux_pins[MBI_NUM_LED_GPIO_PINS] = MBI_LED_GPIO_PINS;
+
+typedef struct {
+    uint16_t red;
+    uint16_t green;
+    uint16_t blue;
+} mbi_led_t;
+
+static mbi_led_t led_buffers[2][MBI_LED_COUNT];
+static bool mbi_initialized;
+static uint8_t active_mux;
+static volatile uint8_t last_scanned_mux;
+static volatile uint8_t last_nonzero_channels;
+static volatile uint32_t completed_scan_frames;
+
+__attribute__((used)) void mbi_shift_data(uint16_t data, uint8_t shift_amount) {
+    while (shift_amount-- > 0) {
+        mbi_io_wait;
+        gpio_write_pin(MBI_SDI_PIN, data & MBI_SHIFT_REG_MSB_MASK);
+        gpio_write_pin_high(MBI_DCLK_PIN);
+        mbi_io_wait;
+        gpio_write_pin_low(MBI_DCLK_PIN);
+        data <<= 1;
+    }
+}
+
+__attribute__((used)) void mbi_shift_data_instr(uint16_t data, uint8_t shift_amount, uint8_t instruction) {
+    if (instruction < shift_amount) {
+        gpio_write_pin_low(MBI_LE_PIN);
+        mbi_shift_data(data, shift_amount - instruction);
+        data <<= shift_amount - instruction;
+        gpio_write_pin_high(MBI_LE_PIN);
+        mbi_shift_data(data, instruction);
+        gpio_write_pin_low(MBI_LE_PIN);
+    }
+}
+
+static void mbi_shift_word_mask(uint16_t data, uint16_t le_mask) {
+    for (int bit = MBI_SHIFT_REG_WIDTH - 1; bit >= 0; bit--) {
+        gpio_write_pin(MBI_LE_PIN, (le_mask >> bit) & 1U);
+        gpio_write_pin(MBI_SDI_PIN, data & (1U << bit));
+        gpio_write_pin_high(MBI_DCLK_PIN);
+        mbi_io_wait;
+        gpio_write_pin_low(MBI_DCLK_PIN);
+    }
+    gpio_write_pin_low(MBI_LE_PIN);
+}
+
+static void mbi_countdown_delay(uint32_t count) {
+    volatile uint32_t remaining = count;
+    do {
+        remaining--;
+        __asm__ volatile("nop");
+    } while (remaining != UINT32_MAX);
+}
+
+static void mbi_init_pins(void) {
+    palSetLineMode(MBIA5042_PWRCTRL_PIN, PAL_MODE_OUTPUT_PUSHPULL);
+    palSetLineMode(MBI_DCLK_PIN, PAL_MODE_OUTPUT_PUSHPULL);
+    palSetLineMode(MBI_LE_PIN, PAL_MODE_OUTPUT_PUSHPULL);
+    palSetLineMode(MBI_SDI_PIN, PAL_MODE_OUTPUT_PUSHPULL);
+
+    for (int pin = 0; pin < MBI_NUM_LED_GPIO_PINS; pin++) {
+        palSetLineMode(mux_pins[pin], PAL_MODE_OUTPUT_PUSHPULL);
+        gpio_write_pin_high(mux_pins[pin]);
+    }
+
+    gpio_write_pin_low(MBI_DCLK_PIN);
+    gpio_write_pin_low(MBI_LE_PIN);
+    gpio_write_pin_low(MBI_SDI_PIN);
+    gpio_write_pin_low(MBIA5042_PWRCTRL_PIN); // LED power enable
+    mbi_countdown_delay(600);
+}
+
+static void mbi_init_gclk(void) {
+    volatile uint32_t *reglctl = (volatile uint32_t *)0x50000100UL;
+    volatile uint32_t *mfph    = (volatile uint32_t *)0x5000003CUL;
+    volatile uint32_t *clksel1 = (volatile uint32_t *)0x50000214UL;
+    volatile uint32_t *apbclk0 = (volatile uint32_t *)0x50000208UL;
+    volatile uint32_t *iprst1  = (volatile uint32_t *)0x5000000CUL;
+    volatile uint32_t *bpwm1   = (volatile uint32_t *)0x40140000UL;
+
+    *reglctl = 0x59;
+    *reglctl = 0x16;
+    *reglctl = 0x88;
+
+    *apbclk0 |= (1UL << 20) | (1UL << 21);
+    *clksel1 |= (1UL << 28) | (1UL << 29);
+    *iprst1 |= 1UL << 21;
+    *iprst1 &= ~(1UL << 21);
+    *mfph = (*mfph & ~(0xFUL << 24)) | (0x4UL << 24);
+
+    bpwm1[0x00 / 4] = (bpwm1[0x00 / 4] & ~0x3UL) | (1UL << 31);
+    bpwm1[0x14 / 4] = 0;
+    bpwm1[0x30 / 4] = 4;
+    bpwm1[0x50 / 4] = 2;
+
+    for (uint8_t channel = 0; channel < 6; channel++) {
+        uint8_t shift = channel * 2;
+        uint32_t channel_mask = 3UL << shift;
+        uint32_t period_mask = 1UL << (16 + shift);
+
+        bpwm1[0xB0 / 4] = (bpwm1[0xB0 / 4] & ~channel_mask) | (2UL << shift);
+        bpwm1[0xB0 / 4] &= ~period_mask;
+        bpwm1[0xB4 / 4] = (bpwm1[0xB4 / 4] & ~channel_mask) | (1UL << shift);
+        bpwm1[0xB4 / 4] &= ~period_mask;
+    }
+
+    bpwm1[0xD8 / 4] |= 0x3F;
+    bpwm1[0x110 / 4] = 0x3F;
+
+    *(volatile uint32_t *)0x40040114UL = 1;
+}
+
+static void mbi_write_configuration(void) {
+    mbi_shift_word_mask(0, 0x7FFF);
+    mbi_shift_data(0x2A50, MBI_SHIFT_REG_WIDTH);
+    mbi_shift_data(0x2A50, MBI_SHIFT_REG_WIDTH);
+    mbi_shift_data_instr(0x2A50, MBI_SHIFT_REG_WIDTH, 0x0B);
+}
+
+static void mbi_send_startup_white_frame(void) {
+    mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
+
+    for (int channel = MBI_NUM_CHANNELS - 1; channel >= 0; channel--) {
+        for (int driver = MBI_NUM_DRIVER - 1; driver >= 0; driver--) {
+            if (driver == 0) {
+                    mbi_shift_data_instr(0xFFFF, MBI_SHIFT_REG_WIDTH, channel == 0 ? 3 : MBI_DATA_LATCH);
+            } else {
+                mbi_shift_data(0xFFFF, MBI_SHIFT_REG_WIDTH);
+            }
+        }
+    }
+
+    mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
+    mbi_countdown_delay(600);
+
+    for (uint8_t pin = 0; pin < MBI_NUM_LED_GPIO_PINS; pin++) {
+        gpio_write_pin_high(mux_pins[pin]);
+    }
+    gpio_write_pin_low(mux_pins[4]);
+    mbi_countdown_delay(1200);
+}
+
+static uint16_t mbi_get_channel_value(uint8_t driver, uint8_t channel, uint8_t mux) {
+    uint8_t led = g_mbi_led_matrix_co[mux][channel];
+    uint8_t color = g_mbi_channels[driver][channel].color_channel;
+
+    if (led >= MBI_LED_COUNT) {
+        return 0;
+    }
+
+    switch (color) {
+        case MBI_RED_CH:
+            return led_buffers[1][led].red;
+        case MBI_GREEN_CH:
+            return led_buffers[1][led].green;
+        case MBI_BLUE_CH:
+            return led_buffers[1][led].blue;
+        default:
+            return 0;
+    }
+}
+
+__attribute__((used)) void mbi_scan_frame(void) {
+    if (!mbi_initialized) {
+        return;
+    }
+
+    uint8_t scanned_mux = active_mux;
+    uint8_t nonzero_channels = 0;
+    for (uint8_t pin = 0; pin < MBI_NUM_LED_GPIO_PINS; pin++) {
+        gpio_write_pin_high(mux_pins[pin]);
+    }
+
+    for (int channel = MBI_NUM_CHANNELS - 1; channel >= 0; channel--) {
+        for (int driver = MBI_NUM_DRIVER - 1; driver >= 0; driver--) {
+            uint16_t value = mbi_get_channel_value(driver, channel, scanned_mux);
+            if (value != 0) {
+                nonzero_channels++;
+            }
+            if (driver == 0) {
+                uint8_t latch = (channel == 0) ? 3 : MBI_DATA_LATCH;
+                mbi_shift_data_instr(value, MBI_SHIFT_REG_WIDTH, latch);
+            } else {
+                mbi_shift_data(value, MBI_SHIFT_REG_WIDTH);
+            }
+        }
+    }
+
+    gpio_write_pin_low(MBI_SDI_PIN);
+    gpio_write_pin_low(MBI_DCLK_PIN);
+    gpio_write_pin_low(mux_pins[active_mux]);
+    mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
+
+    last_scanned_mux = scanned_mux;
+    last_nonzero_channels = nonzero_channels;
+    active_mux = (active_mux + 1) % MBI_NUM_LED_GPIO_PINS;
+    if (active_mux == 0) {
+        completed_scan_frames++;
+    }
+}
+
+OSAL_IRQ_HANDLER(NUC121_TIM4_HANDLER) {
+    OSAL_IRQ_PROLOGUE();
+    *(volatile uint32_t *)0x40110028UL = 1;
+    mbi_scan_frame();
+    OSAL_IRQ_EPILOGUE();
+}
+
+static void mbi_init_scan_timer(void) {
+    volatile uint32_t *clksel1 = (volatile uint32_t *)0x50000214UL;
+    volatile uint32_t *apbclk0 = (volatile uint32_t *)0x50000208UL;
+    volatile uint32_t *iprst1  = (volatile uint32_t *)0x5000000CUL;
+    volatile uint32_t *timer3  = (volatile uint32_t *)0x40110020UL;
+
+    *clksel1 = (*clksel1 & ~(0x7UL << 20)) | (0x2UL << 20);
+    *apbclk0 |= 1UL << 5;
+    *iprst1 |= 1UL << 5;
+    *iprst1 &= ~(1UL << 5);
+
+    timer3[0] = 47UL | (1UL << 27) | (1UL << 29) | (1UL << 31);
+    timer3[1] = 1000UL;
+    timer3[2] = 1;
+    nvicEnableVector(NUC121_TIM4_NUMBER, 8);
+    timer3[0] |= 1UL << 30;
+}
+
+__attribute__((used)) void mbi_set_color(int index, uint8_t red, uint8_t green, uint8_t blue) {
+    if (index < 0 || index >= MBI_LED_COUNT) {
+        return;
+    }
+
+    led_buffers[0][index].red = (uint16_t)red << 8;
+    led_buffers[0][index].green = (uint16_t)green << 8;
+    led_buffers[0][index].blue = (uint16_t)blue << 8;
+}
+
+__attribute__((used)) void mbi_set_color_all(uint8_t red, uint8_t green, uint8_t blue) {
+    for (int led = 0; led < MBI_LED_COUNT; led++) {
+        mbi_set_color(led, red, green, blue);
+    }
+}
+
+__attribute__((used)) void mbi_flush(void) {
+    memcpy(led_buffers[1], led_buffers[0], sizeof(led_buffers[0]));
+}
+
+__attribute__((noinline, used)) uint32_t mbi_debug_value(uint32_t selector) {
+    switch (selector) {
+        case 0:
+            return mbi_initialized;
+        case 1:
+            return active_mux;
+        case 2:
+            return led_buffers[0][0].red;
+        case 3:
+            return led_buffers[0][0].green;
+        case 4:
+            return led_buffers[0][0].blue;
+        case 5:
+            return led_buffers[1][0].red;
+        case 6:
+            return led_buffers[1][0].green;
+        case 7:
+            return led_buffers[1][0].blue;
+        default:
+            return 0xFFFFFFFFUL;
+    }
+}
+
+__attribute__((used)) void mbi_init(void) {
+    mbi_init_pins();
+    mbi_init_gclk();
+    mbi_write_configuration();
+    mbi_send_startup_white_frame();
+    mbi_initialized = true;
+    mbi_init_scan_timer();
+#ifdef CK351_DEBUG_RTT
+    SEGGER_RTT_printf(0, "MBI init: MBIA5042_PWRCTRL_PIN=%u CFG=2a50x3 PB14_MFP=%lx CLKSEL1=%08lx\r\n",
+                      gpio_read_pin(MBIA5042_PWRCTRL_PIN),
+                      (unsigned long)((*(volatile uint32_t *)0x5000003CUL >> 24) & 0xFUL),
+                      (unsigned long)*(volatile uint32_t *)0x50000214UL);
+#endif
+}
+
+void mbi_housekeeping(void) {
+#ifdef CK351_DEBUG_RTT
+    static uint32_t last_report;
+    if (timer_elapsed32(last_report) >= 250) {
+        last_report = timer_read32();
+        SEGGER_RTT_printf(0, "MBI frame=%lu mux=%u nonzero=%u RGB0=%04x/%04x/%04x MBIA5042_PWRCTRL_PIN=%u CLKSEL1=%08lx T3CTL/CMP/CNT=%08lx/%08lx/%08lx\r\n",
+                          (unsigned long)completed_scan_frames,
+                          last_scanned_mux,
+                          last_nonzero_channels,
+                          led_buffers[1][0].red,
+                          led_buffers[1][0].green,
+                          led_buffers[1][0].blue,
+                          gpio_read_pin(MBIA5042_PWRCTRL_PIN),
+                          (unsigned long)*(volatile uint32_t *)0x50000214UL,
+                          (unsigned long)*(volatile uint32_t *)0x40110020UL,
+                          (unsigned long)*(volatile uint32_t *)0x40110024UL,
+                          (unsigned long)*(volatile uint32_t *)0x4011002CUL);
+    }
+#endif
+}
+
+//const rgb_matrix_driver_t rgb_matrix_driver __attribute__((used, externally_visible)) = {
+const rgb_matrix_driver_t rgb_matrix_driver = {
+    .init          = mbi_init,
+    .set_color     = mbi_set_color,
+    .set_color_all = mbi_set_color_all,
+    .flush         = mbi_flush,
+};

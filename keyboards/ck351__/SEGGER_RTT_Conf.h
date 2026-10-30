@@ -1,0 +1,15 @@
+#ifndef CK351_SEGGER_RTT_CONF_H
+#define CK351_SEGGER_RTT_CONF_H
+
+#define SEGGER_RTT_MAX_NUM_UP_BUFFERS       2
+#define SEGGER_RTT_MAX_NUM_DOWN_BUFFERS     2
+#define BUFFER_SIZE_UP                      256
+#define BUFFER_SIZE_DOWN                    16
+#define SEGGER_RTT_PRINTF_BUFFER_SIZE       64u
+#define SEGGER_RTT_MODE_DEFAULT             SEGGER_RTT_MODE_NO_BLOCK_SKIP
+#define SEGGER_RTT_MEMCPY_USE_BYTELOOP      0
+
+#define SEGGER_RTT_LOCK()
+#define SEGGER_RTT_UNLOCK()
+
+#endif
