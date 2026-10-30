@@ -2,6 +2,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "mbi.h"
+#include "rgb_matrix.h"
+
+led_config_t g_led_config = {
+    .matrix_co = {
+        [0 ... MATRIX_ROWS - 1] = {[0 ... MATRIX_COLS - 1] = NO_LED},
+    },
+    .point = {[0 ... MBI_LED_COUNT - 1] = {0, 0}},
+    .flags = {[0 ... MBI_LED_COUNT - 1] = LED_FLAG_ALL},
+};
 
 const uint8_t g_mbi_led_matrix_co[MBI_NUM_LED_GPIO_PINS][MBI_NUM_CHANNELS] = {
     {  16,  18,  20,  22,  24,  26,  28,  30,  32,  33,  35, 0xFF,   0,   4,   7, 0xFF },
