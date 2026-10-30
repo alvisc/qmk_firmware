@@ -4,6 +4,10 @@
 #include QMK_KEYBOARD_H
 #include "mbi.h"
 
+enum ck351_keycodes {
+    CK351_RGB_SOLID = QK_USER,
+};
+
 /*
  * CK351 optical matrix, reconstructed from the original firmware.
  *
@@ -39,7 +43,7 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
     },
     [1] = {
         /* Hold Fn (PB7, col 12): RGB controls. */
-        {_______, _______, RM_HUED, RM_HUEU, RM_SATD, RM_SATU, RM_TOGG, RM_PREV, RM_NEXT, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
+        {_______, _______, RM_HUED, RM_HUEU, RM_SATD, RM_SATU, RM_TOGG, CK351_RGB_SOLID, RM_PREV, RM_NEXT, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, RM_VALD},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, RM_VALU},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
@@ -47,6 +51,15 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
     },
 };
+
+bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    if (keycode == CK351_RGB_SOLID && record->event.pressed) {
+        rgb_matrix_mode(RGB_MATRIX_SOLID_COLOR);
+        return false;
+    }
+
+    return true;
+}
 
 void keyboard_post_init_user(void) {
     mbi_set_color_all(255, 255, 255);
