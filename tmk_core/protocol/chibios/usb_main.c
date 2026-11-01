@@ -314,9 +314,12 @@ if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD) {
                                 return true;
 
                         #ifdef RAW_ENABLE
-                            default:
+                            case RAW_INTERFACE:
+                                if (setup->wLength != RAW_EPSIZE) {
+                                    break;   /* HAL stallt — Länge inkonsistent */
+                                }
                                 dbg_hook_setreport++;
-                                usbSetupTransfer(usbp, raw_hid_set_report_buf, sizeof(raw_hid_set_report_buf), raw_hid_set_report_cb);
+                                usbSetupTransfer(usbp, raw_hid_set_report_buf, RAW_EPSIZE, raw_hid_set_report_cb);
                                 return true;
                         #endif
                         }
@@ -353,6 +356,7 @@ if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD) {
             }
         }
     }
+    #if 0
     if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD &&
         (setup->bmRequestType & USB_RTYPE_DIR_MASK) == USB_RTYPE_DIR_HOST2DEV &&
         setup->wLength > 0) {
@@ -362,6 +366,7 @@ if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD) {
                         raw_hid_set_report_cb);
         return true;
     }
+    #endif
     return false;
 }
 
