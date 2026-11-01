@@ -35,6 +35,10 @@ uint32_t mbi_debug_value(uint32_t selector);
 void mbi_set_color(int index, uint8_t red, uint8_t green, uint8_t blue);
 void mbi_set_color_all(uint8_t red, uint8_t green, uint8_t blue);
 void mbi_flush(void);
+void mbi_set_host_override(bool enabled);
+void mbi_host_set_color(uint8_t index, uint8_t red, uint8_t green, uint8_t blue);
+void mbi_host_set_color_all(uint8_t red, uint8_t green, uint8_t blue);
+void mbi_host_flush(void);
 void mbi_shift_data(uint16_t data, uint8_t shift_amount);
 void mbi_shift_data_instr(uint16_t data, uint8_t shift_amount, uint8_t instruction);
 

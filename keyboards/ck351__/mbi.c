@@ -19,13 +19,22 @@ typedef struct {
 
 static mbi_led_t led_buffers[2][MBI_LED_COUNT];
 static bool mbi_initialized;
+static bool mbi_host_override;
 static uint8_t active_mux;
 static volatile uint8_t last_scanned_mux;
 static volatile uint8_t last_nonzero_channels;
 static volatile uint32_t completed_scan_frames;
 
+
+static volatile uint32_t mbi_isr_count;
+static volatile uint32_t mbi_isr_max_duration_us;
+
+
+
 #define MBI_SCAN_TIMER_FREQUENCY 1000000U
-#define MBI_SCAN_TIMER_INTERVAL  1000U
+//#define MBI_SCAN_TIMER_INTERVAL  1000U
+//#define MBI_SCAN_TIMER_INTERVAL  833U
+#define MBI_SCAN_TIMER_INTERVAL  2000U   // statt 833U
 
 static void mbi_scan_timer_cb(GPTDriver *gptp);
 
@@ -224,7 +233,11 @@ __attribute__((used)) void mbi_scan_frame(void) {
 
 static void mbi_scan_timer_cb(GPTDriver *gptp) {
     (void)gptp;
+    uint32_t start = timer_read32();
     mbi_scan_frame();
+    uint32_t dur = timer_elapsed32(start);
+    if (dur > mbi_isr_max_duration_us) mbi_isr_max_duration_us = dur;
+    mbi_isr_count++;
 }
 
 static void mbi_init_scan_timer(void) {
@@ -233,7 +246,7 @@ static void mbi_init_scan_timer(void) {
 }
 
 __attribute__((used)) void mbi_set_color(int index, uint8_t red, uint8_t green, uint8_t blue) {
-    if (index < 0 || index >= MBI_LED_COUNT) {
+    if (mbi_host_override || index < 0 || index >= MBI_LED_COUNT) {
         return;
     }
 
@@ -243,13 +256,45 @@ __attribute__((used)) void mbi_set_color(int index, uint8_t red, uint8_t green, 
 }
 
 __attribute__((used)) void mbi_set_color_all(uint8_t red, uint8_t green, uint8_t blue) {
+    if (mbi_host_override) {
+        return;
+    }
+
     for (int led = 0; led < MBI_LED_COUNT; led++) {
         mbi_set_color(led, red, green, blue);
     }
 }
 
 __attribute__((used)) void mbi_flush(void) {
+    if (!mbi_host_override) {
+        memcpy(led_buffers[1], led_buffers[0], sizeof(led_buffers[0]));
+    }
+}
+
+void mbi_set_host_override(bool enabled) {
+    mbi_host_override = enabled;
+}
+
+void mbi_host_set_color(uint8_t index, uint8_t red, uint8_t green, uint8_t blue) {
+    if (index >= MBI_LED_COUNT) {
+        return;
+    }
+
+    led_buffers[0][index].red = (uint16_t)red << 8;
+    led_buffers[0][index].green = (uint16_t)green << 8;
+    led_buffers[0][index].blue = (uint16_t)blue << 8;
+}
+
+void mbi_host_set_color_all(uint8_t red, uint8_t green, uint8_t blue) {
+    for (uint8_t led = 0; led < MBI_LED_COUNT; led++) {
+        mbi_host_set_color(led, red, green, blue);
+    }
+}
+
+void mbi_host_flush(void) {
+    __disable_irq();
     memcpy(led_buffers[1], led_buffers[0], sizeof(led_buffers[0]));
+    __enable_irq();
 }
 
 __attribute__((noinline, used)) uint32_t mbi_debug_value(uint32_t selector) {
@@ -295,7 +340,8 @@ void mbi_housekeeping(void) {
     static uint32_t last_report;
     if (timer_elapsed32(last_report) >= 250) {
         last_report = timer_read32();
-        SEGGER_RTT_printf(0, "MBI frame=%lu mux=%u nonzero=%u RGB0=%04x/%04x/%04x MBIA5042_PWRCTRL_PIN=%u GPT3 interval/counter=%u/%u\r\n",
+        SEGGER_RTT_printf(0, "MBI frame=%lu mux=%u nonzero=%u RGB0=%04x/%04x/%04x "
+                             "PWR=%u ISR count=%lu max=%lu us\r\n",
                           (unsigned long)completed_scan_frames,
                           last_scanned_mux,
                           last_nonzero_channels,
@@ -303,8 +349,8 @@ void mbi_housekeeping(void) {
                           led_buffers[1][0].green,
                           led_buffers[1][0].blue,
                           gpio_read_pin(MBIA5042_PWRCTRL_PIN),
-                          gptGetIntervalX(&GPTD3),
-                          gptGetCounterX(&GPTD3));
+                          (unsigned long)mbi_isr_count,
+                          (unsigned long)mbi_isr_max_duration_us);
     }
 #endif
 }

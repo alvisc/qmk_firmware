@@ -2,21 +2,147 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "quantum.h"
 #include "mbi.h"
+#include "raw_hid.h"
+#include "rgb_matrix.h"
 
 #ifdef CK351_DEBUG_RTT
 #    include "SEGGER_RTT.h"
 #endif
 
+
+// Stack-Frame-Struktur, die die CPU bei einem Fault automatisch anlegt
+typedef struct {
+    uint32_t r0;
+    uint32_t r1;
+    uint32_t r2;
+    uint32_t r3;
+    uint32_t r12;
+    uint32_t lr;
+    uint32_t pc;
+    uint32_t psr;
+} hardfault_frame_t;
+
+__attribute__((naked)) void HardFault_Handler(void) {
+    __asm volatile (
+        "movs r0, #4          \n"  // Prüfe EXC_RETURN Bit 2
+        "mov r1, lr           \n"
+        "tst r0, r1           \n"
+        "beq 1f               \n"
+        "mrs r0, psp          \n"  // Process Stack Pointer wurde genutzt
+        "b 2f                 \n"
+        "1:                   \n"
+        "mrs r0, msp          \n"  // Main Stack Pointer wurde genutzt
+        "2:                   \n"
+        "b hardfault_report   \n"  // Sprung in die C-Funktion
+    );
+}
+
+__attribute__((used, noinline, externally_visible))
+void hardfault_report(hardfault_frame_t *frame) {
+    __disable_irq();
+    #ifdef CK351_DEBUG_RTT
+    SEGGER_RTT_printf(0, "\r\n*** HARDFAULT ***\r\n"
+                         "PC=%08lx LR=%08lx PSR=%08lx\r\n"
+                         "R0=%08lx R1=%08lx R2=%08lx R3=%08lx R12=%08lx\r\n",
+                      (unsigned long)frame->pc,
+                      (unsigned long)frame->lr,
+                      (unsigned long)frame->psr,
+                      (unsigned long)frame->r0,
+                      (unsigned long)frame->r1,
+                      (unsigned long)frame->r2,
+                      (unsigned long)frame->r3,
+                      (unsigned long)frame->r12);
+    #endif
+    while (1) { __NOP(); }
+}
+
 #define NUC121_HIRC_TRIM_REG (*(volatile uint32_t *)(SYS_BASE + 0x110UL))
 #define NUC121_HIRC_AUTO_TRIM (SYS_IRCTCTL_REFCKSEL_Msk | 0x2UL)
 #define NUC121_HIRC_TRIM_THRESHOLD 16UL
+#define CK351_RAW_HID_REPORT_SIZE 32U
+
+// Globale Flags
+static volatile bool pending_set_led;
+static volatile uint8_t pending_led_index, pending_r, pending_g, pending_b;
+
+static volatile bool pending_set_all;
+static volatile uint8_t pending_all_r, pending_all_g, pending_all_b;
+
+
+volatile uint32_t raw_rx_count;
+volatile uint8_t  raw_rx_last_cmd;
+volatile uint8_t  raw_rx_last_status;
+
+enum {
+    CK351_RAW_RGB_SET_LED = 0x01,
+    CK351_RAW_RGB_SET_ALL = 0x02,
+    CK351_RAW_RGB_RESUME = 0x03,
+};
+
+enum {
+    CK351_RAW_RGB_OK = 0x00,
+    CK351_RAW_RGB_UNKNOWN_COMMAND = 0x01,
+    CK351_RAW_RGB_BAD_LED_INDEX = 0x02,
+};
+
+void raw_hid_receive(uint8_t *data, uint8_t length) {
+    raw_rx_last_cmd = data[0];
+    raw_rx_count++;
+    if (length != CK351_RAW_HID_REPORT_SIZE) {
+        return;
+    }
+
+#if 0 //def CK351_DEBUG_RTT
+    SEGGER_RTT_printf(0, "raw rx cmd=%u arg=%u\r\n", data[0], data[1]);
+#endif
+
+    uint8_t response[CK351_RAW_HID_REPORT_SIZE] = {0};
+    uint8_t command = data[0];
+    uint8_t status = CK351_RAW_RGB_OK;
+
+    switch (command) {
+        case CK351_RAW_RGB_SET_LED:
+            if (data[1] >= MBI_LED_COUNT) { status = CK351_RAW_RGB_BAD_LED_INDEX; break; }
+            pending_set_led = true;
+            pending_led_index = data[1];
+            pending_r = data[2]; pending_g = data[3]; pending_b = data[4];
+            break;
+#if 0 //def CK351_DEBUG_RTT
+            SEGGER_RTT_WriteString(0, "raw set flushed\r\n");
+#endif
+            break;
+
+        case CK351_RAW_RGB_SET_ALL:
+            pending_set_all = true;
+            pending_all_r = data[1];
+            pending_all_g = data[2];
+            pending_all_b = data[3];
+            break;
+
+        case CK351_RAW_RGB_RESUME:
+            mbi_set_host_override(false);
+            rgb_matrix_enable_noeeprom();
+            break;
+
+        default:
+            status = CK351_RAW_RGB_UNKNOWN_COMMAND;
+            break;
+    }
+
+    response[0] = command | 0x80U;
+    response[1] = status;
+    raw_hid_send(response, sizeof(response));
+#if 0 //def CK351_DEBUG_RTT
+    SEGGER_RTT_WriteString(0, "raw ack returned\r\n");
+#endif
+}
 
 extern matrix_row_t raw_matrix[MATRIX_ROWS];
 
 __attribute__((used)) void matrix_scan_kb(void) {
     matrix_scan_user();
 
-#ifdef CK351_DEBUG_RTT
+#if 0 //def CK351_DEBUG_RTT
     static bool have_previous_scan;
     static matrix_row_t previous_raw[MATRIX_ROWS];
    // static uint32_t rtt_last_report;
@@ -84,6 +210,32 @@ __attribute__((used)) void housekeeping_task_kb(void) {
     } else {
         last_trim = NUC121_HIRC_TRIM_REG;
     }
+
+
+    if (pending_set_led) {
+        pending_set_led = false;
+        mbi_set_host_override(true);
+        mbi_host_set_color(pending_led_index, pending_r, pending_g, pending_b);
+        mbi_host_flush();
+    }
+
+    if (pending_set_all) {
+        pending_set_all = false;
+        mbi_set_host_override(true);
+        mbi_host_set_color_all(pending_all_r, pending_all_g, pending_all_b);
+        mbi_host_flush();
+    }
+
+
+    #ifdef CK351_DEBUG_RTT
+    static uint32_t loop_count, loop_last_report;
+    loop_count++;
+    if (timer_elapsed32(loop_last_report) >= 1000) {
+        SEGGER_RTT_printf(0, "LOOP %lu Hz\r\n", (unsigned long)loop_count);
+        loop_count = 0;
+        loop_last_report = timer_read32();
+    }
+    #endif
 
     mbi_housekeeping();
 

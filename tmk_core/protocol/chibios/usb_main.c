@@ -58,6 +58,12 @@ static bool __attribute__((__unused__)) send_report_buffered(usb_endpoint_in_lut
 static void __attribute__((__unused__)) flush_report_buffered(usb_endpoint_in_lut_t endpoint, bool padded);
 static bool __attribute__((__unused__)) receive_report(usb_endpoint_out_lut_t endpoint, void *report, size_t size);
 
+
+extern volatile uint32_t dbg_hook_class_out;
+extern volatile uint32_t dbg_hook_setreport;
+extern volatile uint32_t dbg_hook_fallback;
+extern volatile uint32_t dbg_setup_error;
+
 /* ---------------------------------------------------------
  *            Descriptors and USB driver objects
  * ---------------------------------------------------------
@@ -233,6 +239,20 @@ static void usb_event_cb(USBDriver *usbp, usbevent_t event) {
 
 static uint8_t _Alignas(4) set_report_buf[2];
 
+#ifdef RAW_ENABLE
+// Buffer für Raw-HID SET_REPORT (Feature-Report)
+static uint8_t raw_hid_set_report_buf[RAW_EPSIZE];
+
+static void raw_hid_set_report_cb(USBDriver *usbp) {
+    (void)usbp;
+    // Kein raw_hid_receive hier — läuft im USB-ISR-Kontext.
+    //latentes ISR-Block-Risiko
+    // Raw HID kommt bei diesem Gerät ausschließlich über EP3
+    // (raw_hid_task), das reicht.
+    //raw_hid_receive(raw_hid_set_report_buf, sizeof(raw_hid_set_report_buf));
+}
+#endif
+
 static void set_led_transfer_cb(USBDriver *usbp) {
     usb_control_request_t *setup = (usb_control_request_t *)usbp->setup;
 
@@ -246,9 +266,22 @@ static void set_led_transfer_cb(USBDriver *usbp) {
     }
 }
 
-static bool usb_requests_hook_cb(USBDriver *usbp) {
-    usb_control_request_t *setup = (usb_control_request_t *)usbp->setup;
+volatile uint32_t dbg_setup_log[32];
+volatile uint32_t dbg_setup_idx;
 
+static bool usb_requests_hook_cb(USBDriver *usbp) {
+    {
+        uint32_t i = dbg_setup_idx++ & 31;
+        const uint8_t *raw = (const uint8_t *)usbp->setup;
+        dbg_setup_log[i] = ((uint32_t)raw[0] << 24)   // bmRequestType
+                        | ((uint32_t)raw[1] << 16)   // bRequest
+                        | ((uint32_t)raw[6])          // wLength low
+                        | ((uint32_t)raw[7] << 8);   // wLength high
+    }
+    usb_control_request_t *setup = (usb_control_request_t *)usbp->setup;
+if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD) {
+    dbg_hook_class_out++;
+}
     /* Handle HID class specific requests */
     if ((setup->bmRequestType & (USB_RTYPE_TYPE_MASK | USB_RTYPE_RECIPIENT_MASK)) == (USB_RTYPE_TYPE_CLASS | USB_RTYPE_RECIPIENT_INTERFACE)) {
         switch (setup->bmRequestType & USB_RTYPE_DIR_MASK) {
@@ -274,11 +307,18 @@ static bool usb_requests_hook_cb(USBDriver *usbp) {
                     case HID_REQ_SetReport:
                         switch (setup->wIndex) {
                             case KEYBOARD_INTERFACE:
-#if defined(SHARED_EP_ENABLE) && !defined(KEYBOARD_SHARED_EP)
+                    #if defined(SHARED_EP_ENABLE) && !defined(KEYBOARD_SHARED_EP)
                             case SHARED_INTERFACE:
-#endif
+                    #endif
                                 usbSetupTransfer(usbp, set_report_buf, sizeof(set_report_buf), set_led_transfer_cb);
                                 return true;
+
+                        #ifdef RAW_ENABLE
+                            default:
+                                dbg_hook_setreport++;
+                                usbSetupTransfer(usbp, raw_hid_set_report_buf, sizeof(raw_hid_set_report_buf), raw_hid_set_report_cb);
+                                return true;
+                        #endif
                         }
                         break;
                     case HID_REQ_SetProtocol:
@@ -313,7 +353,15 @@ static bool usb_requests_hook_cb(USBDriver *usbp) {
             }
         }
     }
-
+    if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD &&
+        (setup->bmRequestType & USB_RTYPE_DIR_MASK) == USB_RTYPE_DIR_HOST2DEV &&
+        setup->wLength > 0) {
+        dbg_hook_fallback++;
+        usbSetupTransfer(usbp, raw_hid_set_report_buf,
+                        MIN(setup->wLength, sizeof(raw_hid_set_report_buf)),
+                        raw_hid_set_report_cb);
+        return true;
+    }
     return false;
 }
 

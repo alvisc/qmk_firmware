@@ -39,19 +39,23 @@ SRC += eeprom_custom.c
 
 # Features
 DEBOUNCE_TYPE = sym_defer_pk
-BOOTMAGIC_ENABLE = yes
-MOUSEKEY_ENABLE = yes
-EXTRAKEY_ENABLE = yes
-CONSOLE_ENABLE = yes
-COMMAND_ENABLE = yes
-NKRO_ENABLE = yes
+BOOTMAGIC_ENABLE = no
+MOUSEKEY_ENABLE = no
+EXTRAKEY_ENABLE = no
+CONSOLE_ENABLE = no
+COMMAND_ENABLE = no
+NKRO_ENABLE = no
 RGB_MATRIX_ENABLE = yes
 NO_USB_STARTUP_CHECK = yes
 RAW_ENABLE = yes
 
 # Reduce firmware size if needed
-LTO_ENABLE = yes
+#LTO_ENABLE = yes
 #LTO_ENABLE = no
+#DEBUG_RTT = yes
+
+
+OPT_DEFS += -DCH_CFG_USE_HARD_FAULT_HANDLER=0
 
 # RTT debug trace for matrix scan analysis
 ifeq ($(DEBUG_RTT),yes)
