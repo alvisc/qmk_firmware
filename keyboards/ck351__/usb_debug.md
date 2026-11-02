@@ -81,6 +81,13 @@ remains correct. Compare min, max and calculated average across runs. This
 instrumentation adds only 28 bytes of state; the corrected standard CK351 build
 is 30,044 bytes of Flash. With RTT enabled, the image is 32,228 bytes.
 
+First valid idle sample at a 1000 us interval: `samples=5275`, last 413 us,
+minimum 406 us, maximum 442 us, total 2,161,955 us, calculated average
+409.8493 us, and zero interval overruns. The observed idle maximum is 44.2% of
+the 1000 us interval and 53.1% of an 833 us interval (391 us margin). This
+suggests 833 us is plausible, but it is only an idle baseline; repeat with USB
+traffic and concurrent typing before adopting the faster scan interval.
+
 ## Preserved switches
 
 - `CK351_USB_DEBUG`: enabled in `rules.mk`. Keeps counters, eight-entry ring,
