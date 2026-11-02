@@ -59,10 +59,14 @@ static void __attribute__((__unused__)) flush_report_buffered(usb_endpoint_in_lu
 static bool __attribute__((__unused__)) receive_report(usb_endpoint_out_lut_t endpoint, void *report, size_t size);
 
 
+#ifdef CK351_USB_DEBUG
 extern volatile uint32_t dbg_hook_class_out;
 extern volatile uint32_t dbg_hook_setreport;
 extern volatile uint32_t dbg_hook_fallback;
-extern volatile uint32_t dbg_setup_error;
+extern void ck351_usb_debug_record(uint8_t event, USBDriver *usbp,
+                                   uintptr_t buffer, uint32_t size,
+                                   uint32_t mxpld, uint32_t rxsize_actual);
+#endif
 
 /* ---------------------------------------------------------
  *            Descriptors and USB driver objects
@@ -266,22 +270,16 @@ static void set_led_transfer_cb(USBDriver *usbp) {
     }
 }
 
-volatile uint32_t dbg_setup_log[32];
-volatile uint32_t dbg_setup_idx;
-
 static bool usb_requests_hook_cb(USBDriver *usbp) {
-    {
-        uint32_t i = dbg_setup_idx++ & 31;
-        const uint8_t *raw = (const uint8_t *)usbp->setup;
-        dbg_setup_log[i] = ((uint32_t)raw[0] << 24)   // bmRequestType
-                        | ((uint32_t)raw[1] << 16)   // bRequest
-                        | ((uint32_t)raw[6])          // wLength low
-                        | ((uint32_t)raw[7] << 8);   // wLength high
-    }
+#ifdef CK351_USB_DEBUG
+    ck351_usb_debug_record('Q', usbp, 0U, 0U, 0U, UINT32_MAX);
+#endif
     usb_control_request_t *setup = (usb_control_request_t *)usbp->setup;
+#ifdef CK351_USB_DEBUG
 if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD) {
     dbg_hook_class_out++;
 }
+#endif
     /* Handle HID class specific requests */
     if ((setup->bmRequestType & (USB_RTYPE_TYPE_MASK | USB_RTYPE_RECIPIENT_MASK)) == (USB_RTYPE_TYPE_CLASS | USB_RTYPE_RECIPIENT_INTERFACE)) {
         switch (setup->bmRequestType & USB_RTYPE_DIR_MASK) {
@@ -318,7 +316,9 @@ if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD) {
                                 if (setup->wLength != RAW_EPSIZE) {
                                     break;   /* HAL stallt — Länge inkonsistent */
                                 }
+#ifdef CK351_USB_DEBUG
                                 dbg_hook_setreport++;
+#endif
                                 usbSetupTransfer(usbp, raw_hid_set_report_buf, RAW_EPSIZE, raw_hid_set_report_cb);
                                 return true;
                         #endif
@@ -360,7 +360,9 @@ if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD) {
     if ((setup->bmRequestType & USB_RTYPE_TYPE_MASK) != USB_RTYPE_TYPE_STD &&
         (setup->bmRequestType & USB_RTYPE_DIR_MASK) == USB_RTYPE_DIR_HOST2DEV &&
         setup->wLength > 0) {
+#ifdef CK351_USB_DEBUG
         dbg_hook_fallback++;
+#endif
         usbSetupTransfer(usbp, raw_hid_set_report_buf,
                         MIN(setup->wLength, sizeof(raw_hid_set_report_buf)),
                         raw_hid_set_report_cb);

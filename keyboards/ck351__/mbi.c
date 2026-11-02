@@ -25,16 +25,26 @@ static volatile uint8_t last_scanned_mux;
 static volatile uint8_t last_nonzero_channels;
 static volatile uint32_t completed_scan_frames;
 
+#ifdef CK351_MBI_DEBUG
+typedef struct {
+    uint32_t samples;
+    uint32_t last_duration_us;
+    uint32_t min_duration_us;
+    uint32_t max_duration_us;
+    uint32_t total_duration_us_low;
+    uint32_t total_duration_us_high;
+    uint32_t interval_overruns;
+} mbi_scan_stats_t;
 
-static volatile uint32_t mbi_isr_count;
-static volatile uint32_t mbi_isr_max_duration_us;
+__attribute__((used)) volatile mbi_scan_stats_t ck351_mbi_scan_stats;
+#endif
 
 
 
 #define MBI_SCAN_TIMER_FREQUENCY 1000000U
-//#define MBI_SCAN_TIMER_INTERVAL  1000U
+#define MBI_SCAN_TIMER_INTERVAL  1000U
 //#define MBI_SCAN_TIMER_INTERVAL  833U
-#define MBI_SCAN_TIMER_INTERVAL  2000U   // statt 833U
+//#define MBI_SCAN_TIMER_INTERVAL  2000U   // statt 833U
 
 static void mbi_scan_timer_cb(GPTDriver *gptp);
 
@@ -220,8 +230,13 @@ __attribute__((used)) void mbi_scan_frame(void) {
 
     gpio_write_pin_low(MBI_SDI_PIN);
     gpio_write_pin_low(MBI_DCLK_PIN);
+    #if 0
     gpio_write_pin_low(mux_pins[active_mux]);
     mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
+    #else
+    mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
+    gpio_write_pin_low(mux_pins[active_mux]);
+    #endif
 
     last_scanned_mux = scanned_mux;
     last_nonzero_channels = nonzero_channels;
@@ -236,11 +251,38 @@ static void mbi_scan_timer_cb(GPTDriver *gptp) {
     uint32_t start = timer_read32();
     mbi_scan_frame();
     uint32_t dur = timer_elapsed32(start);
-    if (dur > mbi_isr_max_duration_us) mbi_isr_max_duration_us = dur;
-    mbi_isr_count++;
+#ifdef CK351_MBI_DEBUG
+    uint32_t samples = ck351_mbi_scan_stats.samples;
+    ck351_mbi_scan_stats.last_duration_us = dur;
+    if (samples == 0U || dur < ck351_mbi_scan_stats.min_duration_us) {
+        ck351_mbi_scan_stats.min_duration_us = dur;
+    }
+    if (dur > ck351_mbi_scan_stats.max_duration_us) {
+        ck351_mbi_scan_stats.max_duration_us = dur;
+    }
+
+    uint32_t old_total_low = ck351_mbi_scan_stats.total_duration_us_low;
+    ck351_mbi_scan_stats.total_duration_us_low = old_total_low + dur;
+    if (ck351_mbi_scan_stats.total_duration_us_low < old_total_low) {
+        ck351_mbi_scan_stats.total_duration_us_high++;
+    }
+    if (dur >= MBI_SCAN_TIMER_INTERVAL) {
+        ck351_mbi_scan_stats.interval_overruns++;
+    }
+    ck351_mbi_scan_stats.samples = samples + 1U;
+#endif
 }
 
 static void mbi_init_scan_timer(void) {
+#ifdef CK351_MBI_DEBUG
+    ck351_mbi_scan_stats.samples = 0U;
+    ck351_mbi_scan_stats.last_duration_us = 0U;
+    ck351_mbi_scan_stats.min_duration_us = UINT32_MAX;
+    ck351_mbi_scan_stats.max_duration_us = 0U;
+    ck351_mbi_scan_stats.total_duration_us_low = 0U;
+    ck351_mbi_scan_stats.total_duration_us_high = 0U;
+    ck351_mbi_scan_stats.interval_overruns = 0U;
+#endif
     gptStart(&GPTD3, &mbi_scan_timer_config);
     gptStartContinuous(&GPTD3, MBI_SCAN_TIMER_INTERVAL);
 }
@@ -340,8 +382,15 @@ void mbi_housekeeping(void) {
     static uint32_t last_report;
     if (timer_elapsed32(last_report) >= 250) {
         last_report = timer_read32();
+#ifdef CK351_MBI_DEBUG
+        uint32_t samples = ck351_mbi_scan_stats.samples;
+        uint64_t total_duration_us =
+            ((uint64_t)ck351_mbi_scan_stats.total_duration_us_high << 32) |
+            ck351_mbi_scan_stats.total_duration_us_low;
+        uint32_t average_duration_us =
+            samples == 0U ? 0U : (uint32_t)(total_duration_us / samples);
         SEGGER_RTT_printf(0, "MBI frame=%lu mux=%u nonzero=%u RGB0=%04x/%04x/%04x "
-                             "PWR=%u ISR count=%lu max=%lu us\r\n",
+                             "PWR=%u scan n=%lu min/avg/max=%lu/%lu/%lu us overrun=%lu\r\n",
                           (unsigned long)completed_scan_frames,
                           last_scanned_mux,
                           last_nonzero_channels,
@@ -349,8 +398,21 @@ void mbi_housekeeping(void) {
                           led_buffers[1][0].green,
                           led_buffers[1][0].blue,
                           gpio_read_pin(MBIA5042_PWRCTRL_PIN),
-                          (unsigned long)mbi_isr_count,
-                          (unsigned long)mbi_isr_max_duration_us);
+                          (unsigned long)samples,
+                          (unsigned long)(samples == 0U ? 0U : ck351_mbi_scan_stats.min_duration_us),
+                          (unsigned long)average_duration_us,
+                          (unsigned long)ck351_mbi_scan_stats.max_duration_us,
+                          (unsigned long)ck351_mbi_scan_stats.interval_overruns);
+#else
+        SEGGER_RTT_printf(0, "MBI frame=%lu mux=%u nonzero=%u RGB0=%04x/%04x/%04x PWR=%u\r\n",
+                          (unsigned long)completed_scan_frames,
+                          last_scanned_mux,
+                          last_nonzero_channels,
+                          led_buffers[1][0].red,
+                          led_buffers[1][0].green,
+                          led_buffers[1][0].blue,
+                          gpio_read_pin(MBIA5042_PWRCTRL_PIN));
+#endif
     }
 #endif
 }

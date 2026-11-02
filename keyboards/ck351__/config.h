@@ -57,8 +57,7 @@
 
 // Registerwert, den der MBI-Startpfad an alle drei Treiber schreibt.
 #define MBI_CONFIGURATION               0x2A50
-// Neu: Bit F (0x8000) setzen → S-PWM-Modus
-#define MBI_CONFIG_S_PWM  0x6A50
+
 
 // LED-Matrix-Ausrichtung
 #define MBI_LED_DIRECTION               COL2ROW
