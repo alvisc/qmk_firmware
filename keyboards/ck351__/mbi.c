@@ -248,10 +248,18 @@ __attribute__((used)) void mbi_scan_frame(void) {
 
 static void mbi_scan_timer_cb(GPTDriver *gptp) {
     (void)gptp;
-    uint32_t start = timer_read32();
+    uint32_t interval = gptGetIntervalX(&GPTD3);
+    uint32_t start = gptGetCounterX(&GPTD3);
     mbi_scan_frame();
-    uint32_t dur = timer_elapsed32(start);
+    uint32_t end = gptGetCounterX(&GPTD3);
+    uint32_t dur = start >= end ? start - end : start + interval - end;
 #ifdef CK351_MBI_DEBUG
+    bool interval_overrun = (GPTD3.TIMER->INTSTS & TIMER_INTSTS_TIF_Msk) != 0U;
+    if (interval_overrun) {
+        dur += interval;
+        ck351_mbi_scan_stats.interval_overruns++;
+    }
+
     uint32_t samples = ck351_mbi_scan_stats.samples;
     ck351_mbi_scan_stats.last_duration_us = dur;
     if (samples == 0U || dur < ck351_mbi_scan_stats.min_duration_us) {
@@ -265,9 +273,6 @@ static void mbi_scan_timer_cb(GPTDriver *gptp) {
     ck351_mbi_scan_stats.total_duration_us_low = old_total_low + dur;
     if (ck351_mbi_scan_stats.total_duration_us_low < old_total_low) {
         ck351_mbi_scan_stats.total_duration_us_high++;
-    }
-    if (dur >= MBI_SCAN_TIMER_INTERVAL) {
-        ck351_mbi_scan_stats.interval_overruns++;
     }
     ck351_mbi_scan_stats.samples = samples + 1U;
 #endif

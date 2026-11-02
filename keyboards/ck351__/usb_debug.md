@@ -41,8 +41,10 @@ indicators are not separately mapped to matrix LEDs in this firmware.
 ## MBI scan timing instrumentation
 
 `CK351_MBI_DEBUG` enables the volatile RAM structure `ck351_mbi_scan_stats` in
-`mbi.c`. Each scan timer callback records its measured duration without doing
-division in the ISR. The structure is seven 32-bit words in this order:
+`mbi.c`. Each scan records its duration using GPT3's 1 MHz counter, so each
+counter tick is one microsecond. The timer timeout flag records a scan that
+reaches the next timer period. Average division is done in housekeeping, not
+in the ISR. The structure is seven 32-bit words in this order:
 
 1. `samples`
 2. `last_duration_us`
@@ -53,10 +55,17 @@ division in the ISR. The structure is seven 32-bit words in this order:
 7. `interval_overruns`
 
 The 64-bit total is represented as high/low words to avoid 64-bit arithmetic
-in the Cortex-M0 interrupt. Average duration is
+in the Cortex-M0 interrupt. For an overrun, one interval is added to the
+measured modulo duration; this assumes a scan cannot take multiple intervals.
+Average duration is
 `(high * 4294967296 + low) / samples`. `interval_overruns` increments when one
 scan callback takes at least the configured timer interval. At startup, the
 minimum is initialized to `UINT32_MAX`; read after at least one callback.
+
+Earlier timing readings used `timer_read32()`, which has millisecond
+resolution in this firmware. Those readings (including the old all-1-us
+minimum/maximum and zero-overrun result) are invalid for evaluating the
+microsecond scan interval and must not be used as timing evidence.
 
 Read the structure from GDB while the target is halted:
 
@@ -69,8 +78,8 @@ and 833 us. After each flash/reset, run the same USB/typing workload for the
 same duration, then halt and capture all seven words. Check that `samples`
 continues increasing, `interval_overruns` stays zero, and USB/Raw HID behavior
 remains correct. Compare min, max and calculated average across runs. This
-instrumentation adds only 28 bytes of state; the CK351 build with it is 29,948
-bytes of Flash.
+instrumentation adds only 28 bytes of state; the corrected standard CK351 build
+is 30,044 bytes of Flash. With RTT enabled, the image is 32,228 bytes.
 
 ## Preserved switches
 
