@@ -43,7 +43,7 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
     },
     [1] = {
         /* Hold Fn (PB7, col 12): RGB controls. */
-        {_______, _______, RM_HUED, RM_HUEU, RM_SATD, RM_SATU, RM_TOGG, CK351_RGB_SOLID, RM_PREV, RM_NEXT, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
+        {_______, _______, RM_HUED, RM_HUEU, RM_SATD, RM_SATU, RM_TOGG, CK351_RGB_SOLID, RM_PREV, RM_NEXT, RM_SPDD, RM_SPDU, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, RM_VALD},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, RM_VALU},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
@@ -57,6 +57,15 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
         rgb_matrix_mode(RGB_MATRIX_SOLID_COLOR);
         return false;
     }
+
+    return true;
+}
+
+bool rgb_matrix_indicators_user(void) {
+    led_t led_state = host_keyboard_led_state();
+
+    rgb_matrix_set_color(MBI_LED_CAPS_INDICATOR, led_state.caps_lock ? 255 : 0, 0, 0);
+    rgb_matrix_set_color(MBI_LED_NUM_INDICATOR, 0, 0, led_state.num_lock ? 255 : 0);
 
     return true;
 }

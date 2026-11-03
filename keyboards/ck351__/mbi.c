@@ -20,7 +20,7 @@ typedef struct {
 static mbi_led_t led_buffers[2][MBI_LED_COUNT];
 static bool mbi_initialized;
 static bool mbi_host_override;
-static const uint8_t mux_scan_order[MBI_NUM_LED_GPIO_PINS] = {0, 1, 2, 3, 4, 5, 6, 7};
+static const uint8_t mux_scan_order[MBI_NUM_LED_GPIO_PINS] = {7, 6, 5, 4, 3, 2, 1, 0};
 static uint8_t mux_scan_position;
 static uint8_t active_mux = 0;
 #ifdef CK351_MBI_PATTERN_REUSE
@@ -53,8 +53,23 @@ __attribute__((used)) volatile mbi_scan_stats_t ck351_mbi_scan_stats;
 //#define MBI_SCAN_TIMER_INTERVAL  1000U
 #define MBI_SCAN_TIMER_INTERVAL  833U
 //#define MBI_SCAN_TIMER_INTERVAL  2000U   // statt 833U
+//#define MBI_MUX_BLANKING_US 50U
+#define MBI_MUX_BLANKING_US 10U
 
 static void mbi_scan_timer_cb(GPTDriver *gptp);
+
+static void mbi_mux_blanking_delay(void) {
+    uint32_t interval = gptGetIntervalX(&GPTD3);
+    uint32_t start = gptGetCounterX(&GPTD3);
+
+    while (true) {
+        uint32_t end = gptGetCounterX(&GPTD3);
+        uint32_t elapsed = end >= start ? end - start : interval - start + end;
+        if (elapsed >= MBI_MUX_BLANKING_US) {
+            break;
+        }
+    }
+}
 
 static const GPTConfig mbi_scan_timer_config = {
     .frequency = MBI_SCAN_TIMER_FREQUENCY,
@@ -292,6 +307,7 @@ __attribute__((used)) void mbi_scan_frame(void) {
     mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
     #else
     mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
+    mbi_mux_blanking_delay();
     gpio_write_pin_low(mux_pins[scanned_mux]);
     #endif
 
