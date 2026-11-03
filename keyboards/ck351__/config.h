@@ -44,8 +44,8 @@
 #define MBI_NUM_LED_GPIO_PINS           8       // 8 MUX-Gruppen
 #define MBI_SHIFT_REG_WIDTH             16      // 16-Bit PWM pro Kanal
 
-// LED-Anzahl (105 Tasten + 3 Status)
-#define MBI_LED_COUNT                   108
+// 108 bekannte LEDs plus 20 Probe-Slots für unzugeordnete MUX-Kanäle.
+#define MBI_LED_COUNT                   128
 
 // MBI5042-Kommandos
 #define MBI_DATA_LATCH                  1
@@ -90,7 +90,7 @@
 #define ENABLE_RGB_MATRIX_RAINBOW_MOVING_CHEVRON
 #define ENABLE_RGB_MATRIX_SOLID_REACTIVE
 
-#define RGB_MATRIX_DEFAULT_MODE         RGB_MATRIX_SOLID_COLOR
+#define RGB_MATRIX_DEFAULT_MODE         RGB_MATRIX_SOLID_REACTIVE
 #define RGB_MATRIX_DEFAULT_HUE          0
-#define RGB_MATRIX_DEFAULT_SAT          0
+#define RGB_MATRIX_DEFAULT_SAT          255
 #define RGB_MATRIX_DEFAULT_VAL          128

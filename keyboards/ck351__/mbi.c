@@ -20,7 +20,13 @@ typedef struct {
 static mbi_led_t led_buffers[2][MBI_LED_COUNT];
 static bool mbi_initialized;
 static bool mbi_host_override;
-static uint8_t active_mux;
+static const uint8_t mux_scan_order[MBI_NUM_LED_GPIO_PINS] = {0, 1, 2, 3, 4, 5, 6, 7};
+static uint8_t mux_scan_position;
+static uint8_t active_mux = 0;
+#ifdef CK351_MBI_PATTERN_REUSE
+static uint16_t latched_pattern[MBI_NUM_CHANNELS * MBI_NUM_DRIVER];
+static bool latched_pattern_valid;
+#endif
 static volatile uint8_t last_scanned_mux;
 static volatile uint8_t last_nonzero_channels;
 static volatile uint32_t completed_scan_frames;
@@ -34,6 +40,8 @@ typedef struct {
     uint32_t total_duration_us_low;
     uint32_t total_duration_us_high;
     uint32_t interval_overruns;
+    uint32_t pattern_loads;
+    uint32_t pattern_reuses;
 } mbi_scan_stats_t;
 
 __attribute__((used)) volatile mbi_scan_stats_t ck351_mbi_scan_stats;
@@ -42,8 +50,8 @@ __attribute__((used)) volatile mbi_scan_stats_t ck351_mbi_scan_stats;
 
 
 #define MBI_SCAN_TIMER_FREQUENCY 1000000U
-#define MBI_SCAN_TIMER_INTERVAL  1000U
-//#define MBI_SCAN_TIMER_INTERVAL  833U
+//#define MBI_SCAN_TIMER_INTERVAL  1000U
+#define MBI_SCAN_TIMER_INTERVAL  833U
 //#define MBI_SCAN_TIMER_INTERVAL  2000U   // statt 833U
 
 static void mbi_scan_timer_cb(GPTDriver *gptp);
@@ -159,15 +167,15 @@ static void mbi_write_configuration(void) {
     mbi_shift_data_instr(0x2A50, MBI_SHIFT_REG_WIDTH, 0x0B);
 }
 
-static void mbi_send_startup_white_frame(void) {
+static void mbi_send_startup_black_frame(void) {
     mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
 
     for (int channel = MBI_NUM_CHANNELS - 1; channel >= 0; channel--) {
         for (int driver = MBI_NUM_DRIVER - 1; driver >= 0; driver--) {
             if (driver == 0) {
-                    mbi_shift_data_instr(0xFFFF, MBI_SHIFT_REG_WIDTH, channel == 0 ? 3 : MBI_DATA_LATCH);
+                    mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, channel == 0 ? 3 : MBI_DATA_LATCH);
             } else {
-                mbi_shift_data(0xFFFF, MBI_SHIFT_REG_WIDTH);
+                mbi_shift_data(0, MBI_SHIFT_REG_WIDTH);
             }
         }
     }
@@ -178,7 +186,6 @@ static void mbi_send_startup_white_frame(void) {
     for (uint8_t pin = 0; pin < MBI_NUM_LED_GPIO_PINS; pin++) {
         gpio_write_pin_high(mux_pins[pin]);
     }
-    gpio_write_pin_low(mux_pins[4]);
     mbi_countdown_delay(1200);
 }
 
@@ -209,10 +216,56 @@ __attribute__((used)) void mbi_scan_frame(void) {
 
     uint8_t scanned_mux = active_mux;
     uint8_t nonzero_channels = 0;
+#ifdef CK351_MBI_PATTERN_REUSE
+    uint16_t scan_pattern[MBI_NUM_CHANNELS * MBI_NUM_DRIVER];
+    uint8_t pattern_index = 0;
+#endif
+
     for (uint8_t pin = 0; pin < MBI_NUM_LED_GPIO_PINS; pin++) {
         gpio_write_pin_high(mux_pins[pin]);
     }
 
+#ifdef CK351_MBI_PATTERN_REUSE
+    for (int channel = MBI_NUM_CHANNELS - 1; channel >= 0; channel--) {
+        for (int driver = MBI_NUM_DRIVER - 1; driver >= 0; driver--) {
+            uint16_t value = mbi_get_channel_value(driver, channel, scanned_mux);
+            scan_pattern[pattern_index++] = value;
+            if (value != 0) {
+                nonzero_channels++;
+            }
+        }
+    }
+
+#ifdef CK351_MBI_PATTERN_REUSE
+    bool pattern_reused = latched_pattern_valid &&
+                          memcmp(scan_pattern, latched_pattern, sizeof(scan_pattern)) == 0;
+#else
+    bool pattern_reused = false;
+#endif
+    if (!pattern_reused) {
+        pattern_index = 0;
+        for (int channel = MBI_NUM_CHANNELS - 1; channel >= 0; channel--) {
+            for (int driver = MBI_NUM_DRIVER - 1; driver >= 0; driver--) {
+                uint16_t value = scan_pattern[pattern_index++];
+                if (driver == 0) {
+                    uint8_t latch = (channel == 0) ? 3 : MBI_DATA_LATCH;
+                    mbi_shift_data_instr(value, MBI_SHIFT_REG_WIDTH, latch);
+                } else {
+                    mbi_shift_data(value, MBI_SHIFT_REG_WIDTH);
+                }
+            }
+        }
+        memcpy(latched_pattern, scan_pattern, sizeof(scan_pattern));
+        latched_pattern_valid = true;
+#ifdef CK351_MBI_DEBUG
+        ck351_mbi_scan_stats.pattern_loads++;
+#endif
+    } else {
+#ifdef CK351_MBI_DEBUG
+        ck351_mbi_scan_stats.pattern_reuses++;
+#endif
+    }
+#else
     for (int channel = MBI_NUM_CHANNELS - 1; channel >= 0; channel--) {
         for (int driver = MBI_NUM_DRIVER - 1; driver >= 0; driver--) {
             uint16_t value = mbi_get_channel_value(driver, channel, scanned_mux);
@@ -227,6 +280,10 @@ __attribute__((used)) void mbi_scan_frame(void) {
             }
         }
     }
+#ifdef CK351_MBI_DEBUG
+    ck351_mbi_scan_stats.pattern_loads++;
+#endif
+#endif
 
     gpio_write_pin_low(MBI_SDI_PIN);
     gpio_write_pin_low(MBI_DCLK_PIN);
@@ -235,15 +292,17 @@ __attribute__((used)) void mbi_scan_frame(void) {
     mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
     #else
     mbi_shift_data_instr(0, MBI_SHIFT_REG_WIDTH, MBI_RESET_PWM_COUNTER);
-    gpio_write_pin_low(mux_pins[active_mux]);
+    gpio_write_pin_low(mux_pins[scanned_mux]);
     #endif
 
     last_scanned_mux = scanned_mux;
     last_nonzero_channels = nonzero_channels;
-    active_mux = (active_mux + 1) % MBI_NUM_LED_GPIO_PINS;
-    if (active_mux == 0) {
+    mux_scan_position++;
+    if (mux_scan_position >= MBI_NUM_LED_GPIO_PINS) {
+        mux_scan_position = 0;
         completed_scan_frames++;
     }
+    active_mux = mux_scan_order[mux_scan_position];
 }
 
 static void mbi_scan_timer_cb(GPTDriver *gptp) {
@@ -252,7 +311,7 @@ static void mbi_scan_timer_cb(GPTDriver *gptp) {
     uint32_t start = gptGetCounterX(&GPTD3);
     mbi_scan_frame();
     uint32_t end = gptGetCounterX(&GPTD3);
-    uint32_t dur = start >= end ? start - end : start + interval - end;
+    uint32_t dur = end >= start ? end - start : interval - start + end;
 #ifdef CK351_MBI_DEBUG
     bool interval_overrun = (GPTD3.TIMER->INTSTS & TIMER_INTSTS_TIF_Msk) != 0U;
     if (interval_overrun) {
@@ -287,6 +346,13 @@ static void mbi_init_scan_timer(void) {
     ck351_mbi_scan_stats.total_duration_us_low = 0U;
     ck351_mbi_scan_stats.total_duration_us_high = 0U;
     ck351_mbi_scan_stats.interval_overruns = 0U;
+    ck351_mbi_scan_stats.pattern_loads = 0U;
+    ck351_mbi_scan_stats.pattern_reuses = 0U;
+#endif
+    mux_scan_position = 0U;
+    active_mux = mux_scan_order[0];
+#ifdef CK351_MBI_PATTERN_REUSE
+    latched_pattern_valid = false;
 #endif
     gptStart(&GPTD3, &mbi_scan_timer_config);
     gptStartContinuous(&GPTD3, MBI_SCAN_TIMER_INTERVAL);
@@ -371,7 +437,7 @@ __attribute__((used)) void mbi_init(void) {
     mbi_init_pins();
     mbi_init_gclk();
     mbi_write_configuration();
-    mbi_send_startup_white_frame();
+    mbi_send_startup_black_frame();
     mbi_initialized = true;
     mbi_init_scan_timer();
 #ifdef CK351_DEBUG_RTT

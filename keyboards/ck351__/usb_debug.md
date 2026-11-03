@@ -38,13 +38,32 @@ transfer completion. The Raw HID command did not cause the observed setup-error
 increments. The RGB override remains active until the `resume` command; lock
 indicators are not separately mapped to matrix LEDs in this firmware.
 
+## ChibiOS IN-send timeout behavior
+
+The current `tmk_core/protocol/chibios/usb_driver.c` retains the original
+`continue` after a short or timed-out `obqWriteTimeout()`. That path marks a
+zero-byte timeout, resets the output queue (discarding queued data), yields,
+and retries writing the same report. Since the local timeout is not reduced
+between retries, repeated timeouts can keep one `usb_endpoint_in_send()` call
+waiting repeatedly. On a later send call, `endpoint->timed_out` changes a
+finite timeout to `TIME_IMMEDIATE`.
+
+A temporary experiment changed that `continue` to `return false`. It made one
+send call stop after its first failed queue write, reporting failure and
+dropping that report instead of retrying. It was reverted for the current A/B
+build. The successful Raw HID stress run with `continue` demonstrates that the
+normal send path works under that traffic; it does not prove that the timeout
+branch was reached or compare both behaviors under actual queue exhaustion.
+The IN-send timeout change is separate from the NUC121 EP0 dispatcher crash
+fix.
+
 ## MBI scan timing instrumentation
 
 `CK351_MBI_DEBUG` enables the volatile RAM structure `ck351_mbi_scan_stats` in
 `mbi.c`. Each scan records its duration using GPT3's 1 MHz counter, so each
 counter tick is one microsecond. The timer timeout flag records a scan that
 reaches the next timer period. Average division is done in housekeeping, not
-in the ISR. The structure is seven 32-bit words in this order:
+in the ISR. The structure is nine 32-bit words in this order:
 
 1. `samples`
 2. `last_duration_us`
@@ -53,6 +72,8 @@ in the ISR. The structure is seven 32-bit words in this order:
 5. `total_duration_us_low`
 6. `total_duration_us_high`
 7. `interval_overruns`
+8. `pattern_loads`
+9. `pattern_reuses`
 
 The 64-bit total is represented as high/low words to avoid 64-bit arithmetic
 in the Cortex-M0 interrupt. For an overrun, one interval is added to the
@@ -62,6 +83,14 @@ Average duration is
 scan callback takes at least the configured timer interval. At startup, the
 minimum is initialized to `UINT32_MAX`; read after at least one callback.
 
+The NUC121 GPT is an up-counter. The elapsed-tick calculation was corrected
+to use `end - start` normally and `interval - start + end` when the counter
+wraps. All min/max/last/total/average duration readings and CPU-load estimates
+collected before this correction are invalid and must be discarded. The
+pattern load/reuse counters and GPT timeout-flag overrun count are independent
+of that elapsed-time subtraction, but collect a fresh complete sample after
+flashing the corrected build before drawing conclusions.
+
 Earlier timing readings used `timer_read32()`, which has millisecond
 resolution in this firmware. Those readings (including the old all-1-us
 minimum/maximum and zero-overrun result) are invalid for evaluating the
@@ -70,16 +99,48 @@ microsecond scan interval and must not be used as timing evidence.
 Read the structure from GDB while the target is halted:
 
 ```gdb
-x/7wu &ck351_mbi_scan_stats
+x/9wu &ck351_mbi_scan_stats
 ```
 
-Compare at least two fresh runs with `MBI_SCAN_TIMER_INTERVAL` set to 1000 us
-and 833 us. After each flash/reset, run the same USB/typing workload for the
-same duration, then halt and capture all seven words. Check that `samples`
+## MUX scan-order and pattern-reuse experiment
+
+The scan order is currently `0, 1, 2, 3, 4, 5, 6, 7`, then repeats. This is
+the ascending-order isolation run for checking whether faint light follows the
+next MUX group. The current isolation
+build shifts every MUX pattern normally; pattern reuse is disabled by default
+so the reordered scan can be evaluated on its own. In this build,
+`pattern_loads` counts full shifts and `pattern_reuses` should remain zero.
+
+To test the latch-reuse experiment separately, temporarily add
+`OPT_DEFS += -DCK351_MBI_PATTERN_REUSE` to `rules.mk`, rebuild and flash. The
+driver then compares each 48-channel pattern against the pattern currently in
+the MBI output latches and skips the serial shift only on an exact match. This
+depends on the output latches retaining their values across MUX changes. Probe
+slots 108-127 participate in pattern comparisons like other channels.
+
+With a base pattern shared by MUX 4, 5, 6, 0 and 1 and distinct Caps, Num and
+Scroll patterns in MUX 2, 3 and 7, expect four loads and four reuses per eight
+scan ticks. If all MUX patterns are identical, expect one initial load followed
+by reuse. In the current no-reuse isolation build, expect eight loads and zero
+reuses per eight ticks.
+
+After flash/reset, read the timing and pattern counters with
+`x/9wu &ck351_mbi_scan_stats`. Confirm `last_scanned_mux` follows the stated
+order (it is separately readable in the MBI globals), the counters match the
+build mode and active color pattern, no incorrect/stale colors appear, and
+`interval_overruns` remains zero. Test solid white, independently colored
+status LEDs, per-key patterns, and Raw HID probe slots before enabling reuse.
+The current standard CK351 isolation build is 30,180 bytes of Flash. The
+pattern-reuse option is not enabled in that image.
+
+For timing comparisons, compare fresh runs with `MBI_SCAN_TIMER_INTERVAL` set
+to 1000 us and 833 us. After each flash/reset, run the same USB/typing workload
+for the same duration, then halt and capture all nine words. Check that `samples`
 continues increasing, `interval_overruns` stays zero, and USB/Raw HID behavior
 remains correct. Compare min, max and calculated average across runs. This
-instrumentation adds only 28 bytes of state; the corrected standard CK351 build
-is 30,044 bytes of Flash. With RTT enabled, the image is 32,228 bytes.
+instrumentation's nine-word stats structure occupies 36 bytes; the standard
+CK351 image with the MUX reuse experiment is 30,312 bytes of Flash. The RTT
+image size has not been remeasured after this change.
 
 First valid idle sample at a 1000 us interval: `samples=5275`, last 413 us,
 minimum 406 us, maximum 442 us, total 2,161,955 us, calculated average
@@ -87,6 +148,25 @@ minimum 406 us, maximum 442 us, total 2,161,955 us, calculated average
 the 1000 us interval and 53.1% of an 833 us interval (391 us margin). This
 suggests 833 us is plausible, but it is only an idle baseline; repeat with USB
 traffic and concurrent typing before adopting the faster scan interval.
+
+In the user's comparison, the Raw HID command loop produced no visible
+flicker at 1000 us but slight visible flicker at 833 us. Thus device open/close
+churn alone does not explain the flicker; the faster scan interval or its
+interaction with USB activity is implicated. The 833 us timing statistics had
+zero callback overruns, so callback execution time alone does not explain it;
+the current statistics do not measure interrupt-entry jitter or MUX dwell-time
+variation.
+
+With `MBI_SCAN_TIMER_INTERVAL=833` and the original `continue` behavior
+restored in `usb_endpoint_in_send()`, the user ran the Raw HID command loop
+while measuring: `samples=61346`, last 241 us, minimum 238 us, maximum 277 us,
+total 14,882,362 us, average 242.6 us, and zero interval overruns. This is
+about 29.1% average scan time and 33.3% at the observed maximum relative to the
+833 us interval. Slight visible flicker was reported during this Raw HID
+stress loop, but not during normal use. The selected interval remains 833 us;
+the stress-only flicker is a known tradeoff, not evidence of missed scan
+periods. Use 1000 us instead if eliminating that visible flicker under this
+unusual sustained Raw HID workload is preferred over the higher refresh rate.
 
 ## Preserved switches
 
