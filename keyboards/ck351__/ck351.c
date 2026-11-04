@@ -67,6 +67,7 @@ static volatile uint8_t pending_led_index, pending_r, pending_g, pending_b;
 
 static volatile bool pending_set_all;
 static volatile uint8_t pending_all_r, pending_all_g, pending_all_b;
+static volatile bool pending_save_palette;
 
 
 volatile uint32_t raw_rx_count;
@@ -77,12 +78,14 @@ enum {
     CK351_RAW_RGB_SET_LED = 0x01,
     CK351_RAW_RGB_SET_ALL = 0x02,
     CK351_RAW_RGB_RESUME = 0x03,
+    CK351_RAW_RGB_SAVE = 0x04,
 };
 
 enum {
     CK351_RAW_RGB_OK = 0x00,
     CK351_RAW_RGB_UNKNOWN_COMMAND = 0x01,
     CK351_RAW_RGB_BAD_LED_INDEX = 0x02,
+    CK351_RAW_RGB_SAVE_FAILED = 0x03,
 };
 
 void raw_hid_receive(uint8_t *data, uint8_t length) {
@@ -99,6 +102,7 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
     uint8_t response[CK351_RAW_HID_REPORT_SIZE] = {0};
     uint8_t command = data[0];
     uint8_t status = CK351_RAW_RGB_OK;
+    bool defer_response = false;
 
     switch (command) {
         case CK351_RAW_RGB_SET_LED:
@@ -124,6 +128,11 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             rgb_matrix_enable_noeeprom();
             break;
 
+        case CK351_RAW_RGB_SAVE:
+            pending_save_palette = true;
+            defer_response = true;
+            break;
+
         default:
             status = CK351_RAW_RGB_UNKNOWN_COMMAND;
             break;
@@ -131,7 +140,9 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
 
     response[0] = command | 0x80U;
     response[1] = status;
-    raw_hid_send(response, sizeof(response));
+    if (!defer_response) {
+        raw_hid_send(response, sizeof(response));
+    }
 #if 0 //def CK351_DEBUG_RTT
     SEGGER_RTT_WriteString(0, "raw ack returned\r\n");
 #endif
@@ -224,6 +235,18 @@ __attribute__((used)) void housekeeping_task_kb(void) {
         mbi_set_host_override(true);
         mbi_host_set_color_all(pending_all_r, pending_all_g, pending_all_b);
         mbi_host_flush();
+    }
+
+    if (pending_save_palette) {
+        pending_save_palette = false;
+        uint8_t response[CK351_RAW_HID_REPORT_SIZE] = {0};
+        response[0] = CK351_RAW_RGB_SAVE | 0x80U;
+        if (mbi_save_host_colors()) {
+            rgb_matrix_enable_noeeprom();
+        } else {
+            response[1] = CK351_RAW_RGB_SAVE_FAILED;
+        }
+        raw_hid_send(response, sizeof(response));
     }
 
 

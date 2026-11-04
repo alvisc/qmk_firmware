@@ -71,6 +71,8 @@
 #define MBIA5042_PWRCTRL_PIN             C3
 
 #define EEPROM_SIZE                     16384
+#define EECONFIG_USER_DATA_SIZE         (8 + MBI_LED_COUNT * 3)
+#define EECONFIG_USER_DATA_VERSION      1
 
 // MUX-Pins in Reihenfolge der Original-FW
 #define MBI_LED_GPIO_PINS               { B9, B10, B12, A11, A10, D8, B3, B2 }
