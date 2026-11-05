@@ -1,12 +1,12 @@
 {
-    "keyboard_name": "Cooler Master CK351",
-    "manufacturer": "alsc",
-    "maintainer": "Michael Schlegel",
+    "keyboard_name": "CK351 QMK Optical Switch Keyboard",
+    "manufacturer": "Cooler Master Co., Ltd.",
+    "maintainer": "alsc",
     "processor": "cortex-m0",
     "bootloader": "custom",
     "usb": {
         "vid": "0x2516",
-        "pid": "0x0123",
+        "pid": "0x014F",
         "device_version": "0.0.1"
     },
     "host": {
