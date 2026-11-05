@@ -68,6 +68,9 @@ static volatile uint8_t pending_led_index, pending_r, pending_g, pending_b;
 static volatile bool pending_set_all;
 static volatile uint8_t pending_all_r, pending_all_g, pending_all_b;
 static volatile bool pending_save_palette;
+static volatile bool pending_save_macro;
+static volatile uint8_t pending_macro_slot, pending_macro_length;
+static volatile uint8_t pending_macro_text[MBI_MACRO_MAX_LENGTH];
 
 
 volatile uint32_t raw_rx_count;
@@ -79,6 +82,7 @@ enum {
     CK351_RAW_RGB_SET_ALL = 0x02,
     CK351_RAW_RGB_RESUME = 0x03,
     CK351_RAW_RGB_SAVE = 0x04,
+    CK351_RAW_RGB_SET_MACRO = 0x05,
 };
 
 enum {
@@ -86,6 +90,7 @@ enum {
     CK351_RAW_RGB_UNKNOWN_COMMAND = 0x01,
     CK351_RAW_RGB_BAD_LED_INDEX = 0x02,
     CK351_RAW_RGB_SAVE_FAILED = 0x03,
+    CK351_RAW_RGB_BAD_MACRO = 0x04,
 };
 
 void raw_hid_receive(uint8_t *data, uint8_t length) {
@@ -130,6 +135,29 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
 
         case CK351_RAW_RGB_SAVE:
             pending_save_palette = true;
+            defer_response = true;
+            break;
+
+        case CK351_RAW_RGB_SET_MACRO:
+            if (data[1] == 0U || data[1] > MBI_MACRO_SLOTS || data[2] > MBI_MACRO_MAX_LENGTH) {
+                status = CK351_RAW_RGB_BAD_MACRO;
+                break;
+            }
+            for (uint8_t index = 0; index < data[2]; index++) {
+                if (data[3U + index] < 0x20U || data[3U + index] > 0x7EU) {
+                    status = CK351_RAW_RGB_BAD_MACRO;
+                    break;
+                }
+            }
+            if (status != CK351_RAW_RGB_OK) {
+                break;
+            }
+            pending_macro_slot = data[1];
+            pending_macro_length = data[2];
+            for (uint8_t index = 0; index < data[2]; index++) {
+                pending_macro_text[index] = data[3U + index];
+            }
+            pending_save_macro = true;
             defer_response = true;
             break;
 
@@ -244,6 +272,16 @@ __attribute__((used)) void housekeeping_task_kb(void) {
         if (mbi_save_host_colors()) {
             rgb_matrix_enable_noeeprom();
         } else {
+            response[1] = CK351_RAW_RGB_SAVE_FAILED;
+        }
+        raw_hid_send(response, sizeof(response));
+    }
+
+    if (pending_save_macro) {
+        pending_save_macro = false;
+        uint8_t response[CK351_RAW_HID_REPORT_SIZE] = {0};
+        response[0] = CK351_RAW_RGB_SET_MACRO | 0x80U;
+        if (!mbi_save_macro(pending_macro_slot, (const uint8_t *)pending_macro_text, pending_macro_length)) {
             response[1] = CK351_RAW_RGB_SAVE_FAILED;
         }
         raw_hid_send(response, sizeof(response));

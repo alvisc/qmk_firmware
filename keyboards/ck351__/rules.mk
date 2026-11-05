@@ -52,7 +52,7 @@ OPT_DEFS += -DCK351_USB_DEBUG
 OPT_DEFS += -DCK351_MBI_DEBUG
 
 # Reduce firmware size if needed
-#LTO_ENABLE = yes
+LTO_ENABLE = yes
 #LTO_ENABLE = no
 #DEBUG_RTT = yes
 

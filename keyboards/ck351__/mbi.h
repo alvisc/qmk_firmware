@@ -16,6 +16,9 @@
 #define MBI_LED_CONTEXT_KEY 107
 #define MBI_LED_SCROLL_INDICATOR 115
 
+#define MBI_MACRO_SLOTS CK351_MACRO_SLOTS
+#define MBI_MACRO_MAX_LENGTH CK351_MACRO_MAX_LENGTH
+
 #define MBI_RED_CH 0
 #define MBI_GREEN_CH 1
 #define MBI_BLUE_CH 2
@@ -40,6 +43,8 @@ void mbi_set_host_override(bool enabled);
 bool mbi_save_host_colors(void);
 bool mbi_saved_palette_active(void);
 bool mbi_get_saved_color(uint8_t index, uint8_t *red, uint8_t *green, uint8_t *blue);
+bool mbi_save_macro(uint8_t slot, const uint8_t *text, uint8_t length);
+bool mbi_type_macro(uint8_t slot);
 void mbi_host_set_color(uint8_t index, uint8_t red, uint8_t green, uint8_t blue);
 void mbi_host_set_color_all(uint8_t red, uint8_t green, uint8_t blue);
 void mbi_host_flush(void);

@@ -71,7 +71,9 @@
 #define MBIA5042_PWRCTRL_PIN             C3
 
 #define EEPROM_SIZE                     16384
-#define EECONFIG_USER_DATA_SIZE         (8 + MBI_LED_COUNT * 3)
+#define CK351_MACRO_SLOTS               4
+#define CK351_MACRO_MAX_LENGTH          29
+#define EECONFIG_USER_DATA_SIZE         (8 + MBI_LED_COUNT * 3 + CK351_MACRO_SLOTS * (CK351_MACRO_MAX_LENGTH + 1))
 #define EECONFIG_USER_DATA_VERSION      1
 
 // MUX-Pins in Reihenfolge der Original-FW

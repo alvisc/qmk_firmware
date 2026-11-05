@@ -5,6 +5,7 @@
 #include "quantum.h"
 #include "mbi.h"
 #include "eeconfig.h"
+#include "send_string.h"
 
 #ifdef CK351_DEBUG_RTT
 #    include "SEGGER_RTT.h"
@@ -55,8 +56,7 @@ __attribute__((used)) volatile mbi_scan_stats_t ck351_mbi_scan_stats;
 //#define MBI_SCAN_TIMER_INTERVAL  1000U
 #define MBI_SCAN_TIMER_INTERVAL  833U
 //#define MBI_SCAN_TIMER_INTERVAL  2000U   // statt 833U
-//#define MBI_MUX_BLANKING_US 25U
-#define MBI_MUX_BLANKING_US 25U
+#define MBI_MUX_BLANKING_US 20U
 //#define MBI_MUX_BLANKING_US 15U //zu wenig
 
 static void mbi_scan_timer_cb(GPTDriver *gptp);
@@ -81,6 +81,8 @@ static const GPTConfig mbi_scan_timer_config = {
 
 #define CK351_RGB_PALETTE_MAGIC 0x434B3350UL
 #define CK351_RGB_PALETTE_HEADER_SIZE 8U
+#define CK351_MACRO_EEPROM_BASE (CK351_RGB_PALETTE_HEADER_SIZE + MBI_LED_COUNT * 3U)
+#define CK351_MACRO_RECORD_SIZE (MBI_MACRO_MAX_LENGTH + 1U)
 
 static uint32_t mbi_palette_checksum(const uint8_t *data, size_t length) {
     uint32_t checksum = 2166136261UL;
@@ -498,6 +500,46 @@ bool mbi_get_saved_color(uint8_t index, uint8_t *red, uint8_t *green, uint8_t *b
     *red = led_buffers[1][index].red >> 8;
     *green = led_buffers[1][index].green >> 8;
     *blue = led_buffers[1][index].blue >> 8;
+    return true;
+}
+
+bool mbi_save_macro(uint8_t slot, const uint8_t *text, uint8_t length) {
+    if (slot == 0U || slot > MBI_MACRO_SLOTS || length > MBI_MACRO_MAX_LENGTH) {
+        return false;
+    }
+    for (uint8_t index = 0; index < length; index++) {
+        if (text[index] < 0x20U || text[index] > 0x7EU) {
+            return false;
+        }
+    }
+
+    uint8_t record[CK351_MACRO_RECORD_SIZE] = {0};
+    record[0] = length;
+    memcpy(&record[1], text, length);
+    uint32_t offset = CK351_MACRO_EEPROM_BASE + (slot - 1U) * CK351_MACRO_RECORD_SIZE;
+    eeconfig_update_user_datablock(record, offset, sizeof(record));
+
+    uint8_t verify[CK351_MACRO_RECORD_SIZE];
+    eeconfig_read_user_datablock(verify, offset, sizeof(verify));
+    return memcmp(record, verify, sizeof(record)) == 0;
+}
+
+bool mbi_type_macro(uint8_t slot) {
+    if (slot == 0U || slot > MBI_MACRO_SLOTS) {
+        return false;
+    }
+
+    uint8_t record[CK351_MACRO_RECORD_SIZE];
+    uint32_t offset = CK351_MACRO_EEPROM_BASE + (slot - 1U) * CK351_MACRO_RECORD_SIZE;
+    eeconfig_read_user_datablock(record, offset, sizeof(record));
+    if (record[0] > MBI_MACRO_MAX_LENGTH) {
+        return false;
+    }
+
+    char text[MBI_MACRO_MAX_LENGTH + 1U];
+    memcpy(text, &record[1], record[0]);
+    text[record[0]] = '\0';
+    send_string(text);
     return true;
 }
 
