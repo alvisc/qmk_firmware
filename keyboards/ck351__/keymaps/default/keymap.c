@@ -10,7 +10,19 @@ enum ck351_keycodes {
     CK351_TYPE_MACRO_2,
     CK351_TYPE_MACRO_3,
     CK351_TYPE_MACRO_4,
+    CK351_BOOT_RCTRL,
+    CK351_BOOT_RSHIFT,
+    CK351_BOOT_PAUSE,
 };
+
+static uint8_t bootloader_chord_state;
+
+#define CK351_BOOT_RCTRL_BIT  (1U << 1)
+#define CK351_BOOT_RSHIFT_BIT (1U << 2)
+#define CK351_BOOT_PAUSE_BIT  (1U << 3)
+#define CK351_BOOT_CHORD_MASK (CK351_BOOT_RCTRL_BIT | CK351_BOOT_RSHIFT_BIT | CK351_BOOT_PAUSE_BIT)
+
+void bootloader_jump(void);
 
 /*
  * CK351 optical matrix, reconstructed from the original firmware.
@@ -22,7 +34,7 @@ enum ck351_keycodes {
  *
  * Two original-firmware values are not standard HID usages:
  *   row 5, col 1  = 0x0140 -> assigned KC_NO until identified
- *   row 5, col 12 = 0x00FE -> assigned KC_APP (probable Menu/Fn position)
+ *   row 5, col 12 = 0x00FE -> used as the Fn layer key
  */
 
 const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
@@ -43,20 +55,42 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         {KC_LSFT, KC_NUBS, KC_Z,    KC_X,    KC_C,    KC_V,    KC_B,    KC_N,    KC_M,    KC_COMM, KC_DOT,  KC_SLSH, KC_NO,   KC_RSFT, KC_NO,   KC_NO,   KC_UP,   KC_NO,   KC_P1,   KC_P2,   KC_P3,   KC_PENT},
 
         /* PB7: modifier/space row, arrows and numpad 0/dot */
-        {KC_LCTL, KC_NO,   KC_LGUI, KC_LALT, KC_NO,   KC_NO,   KC_SPC,  KC_NO,   KC_NO,   KC_NO,   KC_RALT, KC_RGUI, MO(1),   KC_RCTL, KC_NO,   KC_LEFT, KC_DOWN, KC_RGHT, KC_P0,   KC_NO,   KC_PDOT, KC_NO},
+        {KC_LCTL, KC_NO,   KC_LGUI, KC_LALT, KC_NO,   KC_NO,   KC_SPC,  KC_NO,   KC_NO,   KC_NO,   KC_RALT, KC_APP,  MO(1),   KC_RCTL, KC_NO,   KC_LEFT, KC_DOWN, KC_RGHT, KC_P0,   KC_NO,   KC_PDOT, KC_NO},
     },
     [1] = {
         /* Hold Fn (PB7, col 12): RGB controls. */
-        {_______, _______, RM_HUED, RM_HUEU, RM_SATD, RM_SATU, RM_TOGG, CK351_RGB_SOLID, RM_PREV, RM_NEXT, RM_SPDD, RM_SPDU, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
+        {_______, _______, RM_HUED, RM_HUEU, RM_SATD, RM_SATU, RM_TOGG, CK351_RGB_SOLID, RM_PREV, RM_NEXT, RM_SPDD, RM_SPDU, _______, _______, _______, _______, _______, CK351_BOOT_PAUSE, _______, _______, _______, _______},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_TYPE_MACRO_1, CK351_TYPE_MACRO_2, _______, _______, _______, _______, RM_VALD},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_TYPE_MACRO_3, CK351_TYPE_MACRO_4, _______, _______, _______, _______, RM_VALU},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
-        {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
-        {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
+        {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_BOOT_RSHIFT, _______, _______, _______, _______, _______, _______, _______, _______},
+        {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_BOOT_RCTRL, _______, _______, _______, _______, _______, _______, _______, _______},
     },
 };
 
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    /* Fn selects these custom keycodes. R remains transparent to the base layer.
+     * Consume the three chord keys instead of sending modifiers/Pause to the host.
+     * Trigger immediately once right Ctrl + right Shift + Pause are all held.
+     */
+    uint8_t boot_bit = 0;
+    switch (keycode) {
+        case CK351_BOOT_RCTRL: boot_bit = CK351_BOOT_RCTRL_BIT; break;
+        case CK351_BOOT_RSHIFT: boot_bit = CK351_BOOT_RSHIFT_BIT; break;
+        case CK351_BOOT_PAUSE: boot_bit = CK351_BOOT_PAUSE_BIT; break;
+    }
+    if (boot_bit != 0U) {
+        if (record->event.pressed) {
+            bootloader_chord_state |= boot_bit;
+            if (bootloader_chord_state == CK351_BOOT_CHORD_MASK) {
+                bootloader_jump();
+            }
+        } else {
+            bootloader_chord_state &= (uint8_t)~boot_bit;
+        }
+        return false;
+    }
+
     if (keycode == CK351_RGB_SOLID && record->event.pressed) {
         mbi_set_host_override(false);
         rgb_matrix_enable_noeeprom();

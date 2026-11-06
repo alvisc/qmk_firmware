@@ -31,7 +31,7 @@ HAL. A following `GET_STATUS` completed normally. The eight-entry ring retained
 only one of the two error events; the second request is not identified from
 this dump, though the counter increased by two.
 
-A separate `ck351_rgb.py set 1 10 0 0` run left `dbg_setup_error` unchanged
+A separate `ck351_hid_control.py set 1 10 0 0` run left `dbg_setup_error` unchanged
 at 1005 while the event index advanced from 65009 to 65128. Its retained trace
 shows the Raw HID report-descriptor request for interface 1 and normal EP0
 transfer completion. The Raw HID command did not cause the observed setup-error
@@ -209,7 +209,7 @@ Run the reproduction while typing:
 ```sh
 for iteration in $(seq 1 500); do
     lsusb -v -d 2516:0123 > /dev/null
-    /home/ax/projekte/nuc123/tools/ck351_rgb.py set 1 10 0 0
+    /home/ax/projekte/nuc123/tools/ck351_hid_control.py set 1 10 0 0
 done
 ```
 

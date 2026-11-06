@@ -4,6 +4,7 @@
 #include "mbi.h"
 #include "raw_hid.h"
 #include "rgb_matrix.h"
+#include "fmc.h"
 
 #ifdef CK351_DEBUG_RTT
 #    include "SEGGER_RTT.h"
@@ -69,6 +70,7 @@ static volatile bool pending_set_all;
 static volatile uint8_t pending_all_r, pending_all_g, pending_all_b;
 static volatile bool pending_save_palette;
 static volatile bool pending_save_macro;
+static volatile bool pending_bootloader_jump;
 static volatile uint8_t pending_macro_slot, pending_macro_length;
 static volatile uint8_t pending_macro_text[MBI_MACRO_MAX_LENGTH];
 
@@ -82,15 +84,16 @@ enum {
     CK351_RAW_RGB_SET_ALL = 0x02,
     CK351_RAW_RGB_RESUME = 0x03,
     CK351_RAW_RGB_SAVE = 0x04,
-    CK351_RAW_RGB_SET_MACRO = 0x05,
+    CK351_RAW_SET_MACRO = 0x05,
+    CK351_RAW_BOOTLOADER = 0x06,
 };
 
 enum {
-    CK351_RAW_RGB_OK = 0x00,
-    CK351_RAW_RGB_UNKNOWN_COMMAND = 0x01,
+    CK351_RAW_OK = 0x00,
+    CK351_RAW_UNKNOWN_COMMAND = 0x01,
     CK351_RAW_RGB_BAD_LED_INDEX = 0x02,
     CK351_RAW_RGB_SAVE_FAILED = 0x03,
-    CK351_RAW_RGB_BAD_MACRO = 0x04,
+    CK351_RAW_BAD_MACRO = 0x04,
 };
 
 void raw_hid_receive(uint8_t *data, uint8_t length) {
@@ -106,7 +109,7 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
 
     uint8_t response[CK351_RAW_HID_REPORT_SIZE] = {0};
     uint8_t command = data[0];
-    uint8_t status = CK351_RAW_RGB_OK;
+    uint8_t status = CK351_RAW_OK;
     bool defer_response = false;
 
     switch (command) {
@@ -138,18 +141,18 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             defer_response = true;
             break;
 
-        case CK351_RAW_RGB_SET_MACRO:
+        case CK351_RAW_SET_MACRO:
             if (data[1] == 0U || data[1] > MBI_MACRO_SLOTS || data[2] > MBI_MACRO_MAX_LENGTH) {
-                status = CK351_RAW_RGB_BAD_MACRO;
+                status = CK351_RAW_BAD_MACRO;
                 break;
             }
             for (uint8_t index = 0; index < data[2]; index++) {
                 if (data[3U + index] < 0x20U || data[3U + index] > 0x7EU) {
-                    status = CK351_RAW_RGB_BAD_MACRO;
+                    status = CK351_RAW_BAD_MACRO;
                     break;
                 }
             }
-            if (status != CK351_RAW_RGB_OK) {
+            if (status != CK351_RAW_OK) {
                 break;
             }
             pending_macro_slot = data[1];
@@ -161,8 +164,13 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             defer_response = true;
             break;
 
+        case CK351_RAW_BOOTLOADER:
+            pending_bootloader_jump = true;
+            defer_response = true;
+            break;
+
         default:
-            status = CK351_RAW_RGB_UNKNOWN_COMMAND;
+            status = CK351_RAW_UNKNOWN_COMMAND;
             break;
     }
 
@@ -280,11 +288,16 @@ __attribute__((used)) void housekeeping_task_kb(void) {
     if (pending_save_macro) {
         pending_save_macro = false;
         uint8_t response[CK351_RAW_HID_REPORT_SIZE] = {0};
-        response[0] = CK351_RAW_RGB_SET_MACRO | 0x80U;
+        response[0] = CK351_RAW_SET_MACRO | 0x80U;
         if (!mbi_save_macro(pending_macro_slot, (const uint8_t *)pending_macro_text, pending_macro_length)) {
             response[1] = CK351_RAW_RGB_SAVE_FAILED;
         }
         raw_hid_send(response, sizeof(response));
+    }
+
+    if (pending_bootloader_jump) {
+        pending_bootloader_jump = false;
+        bootloader_jump();
     }
 
 
@@ -302,7 +315,99 @@ __attribute__((used)) void housekeeping_task_kb(void) {
 
 }
 
+#ifdef CK351_BOOT_CONFIG_WRITE
+/* Direct FMC access: no LDROM ISP software guard. Never replace a busy command;
+ * bound the wait and check ISPFF before treating a read/write as successful.
+ */
+static bool ck351_fmc_command(uint32_t command, uint32_t address, uint32_t *value) {
+    if (FMC->ISPTRG & 1U) {
+        return false;
+    }
+    uint32_t remaining = FMC_TIMEOUT_ERASE;
+    FMC->ISPCTL |= FMC_ISPCTL_ISPFF_Msk;
+    FMC->ISPCMD = command;
+    FMC->ISPADDR = address;
+    FMC->ISPDAT = *value;
+    FMC->ISPTRG = 1U;
+    __ISB();
+    while (FMC->ISPTRG & 1U) {
+        if (remaining-- == 0U) {
+            return false;
+        }
+    }
+    if (FMC_GET_FAIL_FLAG()) {
+        FMC->ISPCTL |= FMC_ISPCTL_ISPFF_Msk;
+        return false;
+    }
+    if (command == FMC_ISPCMD_READ) {
+        *value = FMC->ISPDAT;
+    }
+    return true;
+}
+
+static bool ck351_update_boot_config(void) {
+    /* Tested on the user's CK351 hardware, but potentially dangerous: CONFIG
+     * erase/program is not atomic. Power loss can destroy the boot configuration;
+     * readback detects failures but cannot provide rollback after a page erase.
+     */
+    uint32_t config0 = 0U;
+    uint32_t config1 = 0U;
+    if (!ck351_fmc_command(FMC_ISPCMD_READ, FMC_CONFIG0_ADDR, &config0)) {
+        return false;
+    }
+    uint32_t target_config0 = (config0 & ~0xC0UL) | 0xC2UL;
+    /* CBS[7:6]=11 selects persistent APROM without IAP; bit 1 clears Security
+     * Lock. Preserve every other bit and skip flash wear if already configured.
+     */
+    if (target_config0 == config0) {
+        return true;
+    }
+    if (!ck351_fmc_command(FMC_ISPCMD_READ, FMC_CONFIG1_ADDR, &config1)) {
+        return false;
+    }
+
+    /* CONFIG0 and CONFIG1 share the erased page. Keep CONFIG1 in RAM and restore
+     * it even if programming CONFIG0 fails; then verify both complete words.
+     */
+    FMC_ENABLE_CFG_UPDATE();
+    uint32_t erase_data = 0U;
+    if (!ck351_fmc_command(FMC_ISPCMD_PAGE_ERASE, FMC_CONFIG0_ADDR, &erase_data)) {
+        return false;
+    }
+    bool config0_written = ck351_fmc_command(FMC_ISPCMD_PROGRAM, FMC_CONFIG0_ADDR, &target_config0);
+    bool config1_written = ck351_fmc_command(FMC_ISPCMD_PROGRAM, FMC_CONFIG1_ADDR, &config1);
+    uint32_t verify_config0 = 0U;
+    uint32_t verify_config1 = 0U;
+    bool config0_read = ck351_fmc_command(FMC_ISPCMD_READ, FMC_CONFIG0_ADDR, &verify_config0);
+    bool config1_read = ck351_fmc_command(FMC_ISPCMD_READ, FMC_CONFIG1_ADDR, &verify_config1);
+    return config0_written && config1_written && config0_read && config1_read &&
+           verify_config0 == target_config0 && verify_config1 == config1;
+}
+#endif
+
 void bootloader_jump(void) {
-    // TODO: Work out how to jump to LDROM, for now just reset the board.
-    NVIC_SystemReset();
+    /* Both Raw HID and the Fn chord enter here. Optional CONFIG writes need
+     * uninterrupted execution; save interrupt state for the failure-return path.
+     */
+    uint32_t interrupt_mask = __get_PRIMASK();
+    __disable_irq();
+    SYS_UnlockReg();
+    bool config_updated = true;
+#ifdef CK351_BOOT_CONFIG_WRITE
+    uint32_t saved_ispctl = FMC->ISPCTL & ~FMC_ISPCTL_ISPFF_Msk;
+    FMC_ENABLE_ISP();
+    config_updated = ck351_update_boot_config();
+    FMC->ISPCTL = saved_ispctl;
+#endif
+    if (config_updated) {
+        /* BS survives the requested system reset, unlike a power cycle. Thus
+         * enter LDROM now while retaining persistent APROM selection in CONFIG.
+         */
+        FMC_SET_LDROM_BOOT();
+    }
+    SYS_LockReg();
+    if (config_updated) {
+        NVIC_SystemReset();
+    }
+    __set_PRIMASK(interrupt_mask);
 }
