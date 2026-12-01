@@ -69,6 +69,12 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
 };
 
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    if ((keycode == RM_NEXT || keycode == RM_PREV) && record->event.pressed) {
+        mbi_set_host_override(false);
+    }
+    if ((keycode == RM_NEXT || keycode == RM_PREV || keycode == CK351_RGB_SOLID) && !record->event.pressed) {
+        eeconfig_force_flush_rgb_matrix();
+    }
     /* Fn selects these custom keycodes. R remains transparent to the base layer.
      * Consume the three chord keys instead of sending modifiers/Pause to the host.
      * Trigger immediately once right Ctrl + right Shift + Pause are all held.
@@ -93,8 +99,8 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
 
     if (keycode == CK351_RGB_SOLID && record->event.pressed) {
         mbi_set_host_override(false);
-        rgb_matrix_enable_noeeprom();
-        rgb_matrix_mode_noeeprom(RGB_MATRIX_SOLID_COLOR);
+        rgb_matrix_enable();
+        rgb_matrix_mode(RGB_MATRIX_SOLID_COLOR);
         return false;
     }
 
@@ -124,28 +130,24 @@ bool rgb_matrix_indicators_advanced_user(uint8_t led_min, uint8_t led_max) {
                 rgb_matrix_set_color(index, red, green, blue);
             }
         }
+    }
 
-        led_t led_state = host_keyboard_led_state();
-        if (MBI_LED_CAPS_INDICATOR >= led_min && MBI_LED_CAPS_INDICATOR < led_max) {
-            rgb_matrix_set_color(MBI_LED_CAPS_INDICATOR, led_state.caps_lock ? 255 : 0, 0, 0);
-        }
-        if (MBI_LED_NUM_INDICATOR >= led_min && MBI_LED_NUM_INDICATOR < led_max) {
-            rgb_matrix_set_color(MBI_LED_NUM_INDICATOR, 0, 0, led_state.num_lock ? 255 : 0);
-        }
-        if (MBI_LED_SCROLL_INDICATOR >= led_min && MBI_LED_SCROLL_INDICATOR < led_max) {
-            rgb_matrix_set_color(MBI_LED_SCROLL_INDICATOR, 0, 0, 0);
-        }
+    led_t led_state = host_keyboard_led_state();
+    if (MBI_LED_CAPS_INDICATOR >= led_min && MBI_LED_CAPS_INDICATOR < led_max) {
+        rgb_matrix_set_color(MBI_LED_CAPS_INDICATOR, led_state.caps_lock ? 255 : 0, 0, 0);
+    }
+    if (MBI_LED_NUM_INDICATOR >= led_min && MBI_LED_NUM_INDICATOR < led_max) {
+        rgb_matrix_set_color(MBI_LED_NUM_INDICATOR, 0, 0, led_state.num_lock ? 255 : 0);
+    }
+    if (MBI_LED_SCROLL_INDICATOR >= led_min && MBI_LED_SCROLL_INDICATOR < led_max) {
+        rgb_matrix_set_color(MBI_LED_SCROLL_INDICATOR, 0, 0, 0);
     }
 
     return true;
 }
 
 void keyboard_post_init_user(void) {
-    if (mbi_saved_palette_active()) {
-        rgb_matrix_enable_noeeprom();
-    } else {
-        mbi_set_color_all(255, 255, 255);
-        mbi_set_color(MBI_LED_SCROLL_INDICATOR, 0, 0, 0);
-        mbi_flush();
-    }
+    mbi_set_host_override(false);
+    mbi_set_color_all(0, 0, 0);
+    mbi_flush();
 }
