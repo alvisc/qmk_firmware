@@ -229,6 +229,56 @@ die QMK-Firmware mit aktiviertem Define geflasht wurde und ob Schritt 5 in der
 laufenden QMK-Firmware ausgeführt wurde. Das Flashen allein oder der temporäre
 ISP-Befehl `aprom` stellt CONFIG0 nicht dauerhaft um.
 
+## Aufwecken aus USB-Suspend
+
+Zum Aufwecken kann **jede Taste** gedrückt werden, entsprechend dem normalen
+QMK-Verhalten. Es gibt keinen Wakeup-Akkordfilter. Die Wakeup-Prüfung erfolgt
+im Suspend anhand der gescannten Matrix. `MATRIX_MASKED` blendet unbelegte
+optische Positionen aus; normale Keymap-Verarbeitung ist dort nicht aktiv.
+Der Bootloader-Akkord Fn + rechte Strg + rechte Shift +
+Pause bleibt unverändert.
+
+`NO_USB_STARTUP_CHECK = no` aktiviert im ChibiOS-QMK-Pfad die Suspend-Schleife
+und deren Remote-Wakeup-Prüfung. Mit `yes` werden beide übersprungen; das war
+auch eine mögliche Ursache für nicht ausgeführte Suspend-Abschalthooks.
+
+Mit `no` wurde früher beobachtet, dass die Tastatur nach dem Anstecken nicht
+reagierte, wenn nicht sofort eine Taste gedrückt wurde. Dieser Startfehler ist
+noch nicht behoben oder eindeutig zugeordnet. Den aktuellen Stand deshalb auch
+ohne sofortigen Tastendruck nach dem Anstecken testen. `yes` würde im aktuellen
+Stack jedoch die Suspend-Schleife und damit diesen Wakeup-Pfad deaktivieren.
+`CK351_BOOT_CONFIG_WRITE = no` bleibt für diese Tests gesetzt; CONFIG wird nicht
+geschrieben.
+
+Der Host muss USB Remote Wakeup für die Tastatur freigeben. Unter Linux ist
+dafür unter anderem die Einstellung `power/wakeup` am zugehörigen USB-Gerät
+relevant; BIOS/UEFI, USB-Port und Hubs müssen Aufwecken ebenfalls unterstützen.
+USB-Spannung im Schlafmodus allein garantiert diese Freigabe nicht.
+Mit `NUC121_USB_KEEP_PHY_ON_SUSPEND` bleibt der USB-PHY bei der CK351 im
+Suspend eingeschaltet. Das allein verhinderte das sofortige Aufwachen nicht.
+Der Wakeup-Pfad setzt `PHYEN` weiterhin vor dem 10-ms-Resume-Signal.
+Mit der Matrixmaske wurde Aufwecken per Taste aus S3 (`deep`) bestätigt.
+Unter `s2idle` funktionierte Aufwecken per Taste in diesem Test nicht.
+Zum Testen den Rechner in Suspend versetzen, 15 Sekunden warten und erst
+dann eine Taste drücken. Aufwecken nach dem Herunterfahren (S5) separat
+testen: Es hängt von der Plattform und dem USB-Port ab.
+Die MBI-Beleuchtung wird im Suspend abgeschaltet und beim Resume neu gestartet.
+
+Mit `CK351_USB_DEBUG` hält die Firmware jeden geräteinitiierten Wakeup-Versuch
+fest: Der Zähler steigt und die Matrix des letzten Versuchs bleibt im RAM.
+Für die Diagnose USB-Wakeup einschalten, einmal ohne Tastendruck suspendieren
+und nach dem Aufwachen mit dem passenden ELF in GDB auslesen (vor einem Reset):
+
+```gdb
+x/13wx &ck351_usb_wakeup_trace
+```
+
+Wort 1 ist der Zähler seit dem Mikrocontroller-Reset. Die nächsten sechs
+Wörter sind die entprellten und maskierten Matrixzeilen, danach folgen die
+sechs unmaskierten rohen Zeilen.
+Bit 0 steht jeweils für Spalte 0. Bei Zähler null wurde kein geräteinitiierter
+Wakeup-Versuch erfasst.
+
 ## Raw HID RGB protocol
 
 Raw HID reports are 32 bytes. Multi-byte fields are not used; RGB channels are

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "gpio.h"
 
@@ -33,6 +34,8 @@
     } while (0)
 
 void mbi_init(void);
+void mbi_suspend(void);
+void mbi_resume(void);
 void mbi_scan_frame(void);
 void mbi_housekeeping(void);
 uint32_t mbi_debug_value(uint32_t selector);

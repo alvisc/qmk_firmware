@@ -20,6 +20,7 @@
 // ---------------------------------------------------------------------------
 #define MATRIX_ROWS     6
 #define MATRIX_COLS     22
+#define MATRIX_MASKED
 /* wait_us() rounds to ChibiOS ticks (10 kHz here); 150 us requests two ticks. */
 #define CK351_OPTICAL_SETTLE_US 150
 

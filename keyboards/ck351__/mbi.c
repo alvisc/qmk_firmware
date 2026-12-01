@@ -3,6 +3,7 @@
 
 #include <string.h>
 #include "quantum.h"
+#include "NuMicro.h"
 #include "mbi.h"
 #include "eeconfig.h"
 #include "send_string.h"
@@ -21,6 +22,7 @@ typedef struct {
 
 static mbi_led_t led_buffers[2][MBI_LED_COUNT];
 static bool mbi_initialized;
+static bool mbi_suspended;
 static bool mbi_host_override;
 static bool mbi_saved_palette_enabled;
 static const uint8_t mux_scan_order[MBI_NUM_LED_GPIO_PINS] = {7, 6, 5, 4, 3, 2, 1, 0};
@@ -602,6 +604,45 @@ __attribute__((used)) void mbi_init(void) {
                       (unsigned long)((*(volatile uint32_t *)0x5000003CUL >> 24) & 0xFUL),
                       (unsigned long)*(volatile uint32_t *)0x50000214UL);
 #endif
+}
+
+void mbi_suspend(void) {
+    if (!mbi_initialized || mbi_suspended) {
+        return;
+    }
+
+    gptStopTimer(&GPTD3);
+    gptStop(&GPTD3);
+
+    for (uint8_t pin = 0; pin < MBI_NUM_LED_GPIO_PINS; pin++) {
+        gpio_write_pin_high(mux_pins[pin]);
+    }
+    gpio_write_pin_low(MBI_SDI_PIN);
+    gpio_write_pin_low(MBI_DCLK_PIN);
+    gpio_write_pin_low(MBI_LE_PIN);
+
+    BPWM1->POEN &= ~BPWM_POEN_POEN0_Msk;
+    CLK->APBCLK0 &= ~CLK_APBCLK0_BPWM1CKEN_Msk;
+    SYS->GPB_MFPH = (SYS->GPB_MFPH & ~SYS_GPB_MFPH_PB14MFP_Msk) | SYS_GPB_MFPH_PB14MFP_GPIO;
+    gpio_set_pin_output(MBI_GCLK_PIN);
+    gpio_write_pin_low(MBI_GCLK_PIN);
+    gpio_write_pin_high(MBIA5042_PWRCTRL_PIN);
+
+    mbi_suspended = true;
+}
+
+void mbi_resume(void) {
+    if (!mbi_initialized || !mbi_suspended) {
+        return;
+    }
+
+    mbi_init_pins();
+    mbi_init_gclk();
+    mbi_write_configuration();
+    mbi_send_startup_black_frame();
+    mbi_init_scan_timer();
+
+    mbi_suspended = false;
 }
 
 void mbi_housekeeping(void) {

@@ -46,6 +46,11 @@
 #    error "CK351 optical matrix requires a 32-bit matrix_row_t"
 #endif
 
+/* Include numpad Enter (row 4, column 21), which is missing from the JSON layout. */
+const matrix_row_t matrix_mask[MATRIX_ROWS] = {
+    0x0003BFFD, 0x003FBFFF, 0x003FBFFF, 0x001C3FFD, 0x003D2FFF, 0x0017BC4D,
+};
+
 /* Row order from the original firmware table at 0x000073d4. */
 static const pin_t row_pins[MATRIX_ROWS] = {
     C5, /* row 0: function-key row */

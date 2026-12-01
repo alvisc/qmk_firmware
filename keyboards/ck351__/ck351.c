@@ -78,6 +78,28 @@ static volatile uint8_t pending_macro_text[MBI_MACRO_MAX_LENGTH];
 volatile uint32_t raw_rx_count;
 volatile uint8_t  raw_rx_last_cmd;
 volatile uint8_t  raw_rx_last_status;
+__attribute__((used)) volatile uint32_t ck351_suspend_power_down_count;
+__attribute__((used)) volatile uint32_t ck351_suspend_wakeup_count;
+
+#ifdef CK351_USB_DEBUG
+extern matrix_row_t raw_matrix[MATRIX_ROWS];
+
+typedef struct {
+    uint32_t attempts;
+    uint32_t debounced_rows[MATRIX_ROWS];
+    uint32_t raw_rows[MATRIX_ROWS];
+} ck351_usb_wakeup_trace_t;
+
+__attribute__((used)) volatile ck351_usb_wakeup_trace_t ck351_usb_wakeup_trace;
+
+void ck351_usb_debug_record_wakeup(void) {
+    for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
+        ck351_usb_wakeup_trace.debounced_rows[row] = matrix_get_row(row);
+        ck351_usb_wakeup_trace.raw_rows[row] = raw_matrix[row];
+    }
+    ck351_usb_wakeup_trace.attempts++;
+}
+#endif
 
 enum {
     CK351_RAW_RGB_SET_LED = 0x01,
@@ -313,6 +335,18 @@ __attribute__((used)) void housekeeping_task_kb(void) {
 
     mbi_housekeeping();
 
+}
+
+void suspend_power_down_kb(void) {
+    ck351_suspend_power_down_count++;
+    mbi_suspend();
+    suspend_power_down_user();
+}
+
+void suspend_wakeup_init_kb(void) {
+    ck351_suspend_wakeup_count++;
+    mbi_resume();
+    suspend_wakeup_init_user();
 }
 
 #ifdef CK351_BOOT_CONFIG_WRITE
