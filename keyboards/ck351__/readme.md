@@ -231,9 +231,10 @@ ISP-Befehl `aprom` stellt CONFIG0 nicht dauerhaft um.
 
 ## Aufwecken aus USB-Suspend
 
-Zum Aufwecken kann **jede Taste** gedrückt werden, entsprechend dem normalen
-QMK-Verhalten. Es gibt keinen Wakeup-Akkordfilter. Die Wakeup-Prüfung erfolgt
-im Suspend anhand der gescannten Matrix. `MATRIX_MASKED` blendet unbelegte
+Zum Aufwecken dient nur die **Pause-Taste** (Matrixposition Zeile 0, Spalte 17),
+ohne Fn oder Haltezeit. Während USB-Suspend wird nur die optische Zeile PC5
+kurz aktiviert und nur die Pause-Spalte PD4 gelesen. Nach Resume wird wieder
+die gesamte Matrix gescannt. `MATRIX_MASKED` blendet unbelegte
 optische Positionen aus; normale Keymap-Verarbeitung ist dort nicht aktiv.
 Der Bootloader-Akkord Fn + rechte Strg + rechte Shift +
 Pause bleibt unverändert.
@@ -260,9 +261,10 @@ Der Wakeup-Pfad setzt `PHYEN` weiterhin vor dem 10-ms-Resume-Signal.
 Mit der Matrixmaske wurde Aufwecken per Taste aus S3 (`deep`) bestätigt.
 Unter `s2idle` funktionierte Aufwecken per Taste in diesem Test nicht.
 Zum Testen den Rechner in Suspend versetzen, 15 Sekunden warten und erst
-dann eine Taste drücken. Aufwecken nach dem Herunterfahren (S5) separat
+dann Pause drücken. Aufwecken nach dem Herunterfahren (S5) separat
 testen: Es hängt von der Plattform und dem USB-Port ab.
-Die MBI-Beleuchtung wird im Suspend abgeschaltet und beim Resume neu gestartet.
+LED-Versorgung, LED-Scan-Timer und LED-Takt werden im Suspend abgeschaltet.
+USB und der Systemtimer bleiben für Wakeup und die periodische Abfrage aktiv.
 
 Mit `CK351_USB_DEBUG` hält die Firmware jeden geräteinitiierten Wakeup-Versuch
 fest: Der Zähler steigt und die Matrix des letzten Versuchs bleibt im RAM.
@@ -275,7 +277,8 @@ x/13wx &ck351_usb_wakeup_trace
 
 Wort 1 ist der Zähler seit dem Mikrocontroller-Reset. Die nächsten sechs
 Wörter sind die entprellten und maskierten Matrixzeilen, danach folgen die
-sechs unmaskierten rohen Zeilen.
+sechs unmaskierten rohen Zeilen. Während USB-Suspend wird nur das Pause-Bit
+neu gescannt; andere Bits im Mitschnitt sind keine frischen Messwerte.
 Bit 0 steht jeweils für Spalte 0. Bei Zähler null wurde kein geräteinitiierter
 Wakeup-Versuch erfasst.
 

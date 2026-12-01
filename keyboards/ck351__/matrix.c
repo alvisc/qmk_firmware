@@ -3,6 +3,7 @@
 
 #include "quantum.h"
 #include "NuMicro.h"
+#include "usb_main.h"
 
 #ifdef CK351_DEBUG_RTT
 #    include "SEGGER_RTT.h"
@@ -153,18 +154,32 @@ void matrix_init_custom(void) {
 
 bool matrix_scan_custom(matrix_row_t current_matrix[]) {
     bool changed = false;
+    const keypos_t wakeup_key = USB_SUSPEND_WAKEUP_KEY;
+    const bool suspended = USB_DRIVER.state == USB_SUSPENDED;
+    const uint8_t first_row = suspended ? wakeup_key.row : 0;
+    const uint8_t end_row = suspended ? wakeup_key.row + 1 : MATRIX_ROWS;
 
-    /* Match the original firmware pattern: force all rows low before scanning. */
-    all_rows_low();
+    if (!suspended) {
+        all_rows_low();
+    }
 
-    for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
+    for (uint8_t row = first_row; row < end_row; ++row) {
         row_write(row, true);
 
 #if CK351_OPTICAL_SETTLE_US > 0
         wait_us(CK351_OPTICAL_SETTLE_US);
 #endif
 
-        matrix_row_t sampled = read_columns();
+        matrix_row_t sampled;
+        if (suspended) {
+            const matrix_row_t wakeup_bit = MATRIX_ROW_SHIFTER << wakeup_key.col;
+            sampled = current_matrix[row] & ~wakeup_bit;
+            if (gpio_read_pin(col_pins[wakeup_key.col])) {
+                sampled |= wakeup_bit;
+            }
+        } else {
+            sampled = read_columns();
+        }
 
         /* Never leave an optical emitter enabled while QMK processes data. */
         row_write(row, false);

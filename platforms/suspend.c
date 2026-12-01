@@ -3,6 +3,7 @@
 
 #include "suspend.h"
 #include "matrix.h"
+#include "keyboard.h"
 
 extern matrix_row_t matrix_previous[MATRIX_ROWS];
 static matrix_row_t wakeup_matrix[MATRIX_ROWS];
@@ -49,8 +50,15 @@ bool suspend_wakeup_condition(void) {
     matrix_power_down();
 
     bool wakeup = false;
+#ifdef USB_SUSPEND_WAKEUP_KEY
+    const keypos_t wakeup_key = USB_SUSPEND_WAKEUP_KEY;
+#endif
     for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
+#ifdef USB_SUSPEND_WAKEUP_KEY
+        wakeup_matrix[row] = row == wakeup_key.row ? matrix_get_row(row) & (MATRIX_ROW_SHIFTER << wakeup_key.col) : 0;
+#else
         wakeup_matrix[row] = matrix_get_row(row);
+#endif
         wakeup |= wakeup_matrix[row] != 0;
     }
 
