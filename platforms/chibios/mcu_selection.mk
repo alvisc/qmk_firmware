@@ -911,3 +911,17 @@ ifneq ($(findstring GD32VF103, $(MCU)),)
 
   USE_FPU ?= no
 endif
+ifneq ($(findstring STM32L100R8, $(MCU)),)
+    MCU = cortex-m3
+    ARMV = 7
+
+    MCU_FAMILY = STM32
+    MCU_SERIES = STM32L1xx
+
+    MCU_STARTUP ?= stm32l1xx
+    MCU_LDSCRIPT ?= STM32L100R8
+
+    BOARD ?= GENERIC_STM32_L100R8
+
+    USE_FPU = no
+endif
