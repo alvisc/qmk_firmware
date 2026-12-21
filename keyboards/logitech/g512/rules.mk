@@ -5,6 +5,7 @@ BOOTLOADER = custom
 EEPROM_DRIVER = vendor
 #CONSOLE_ENABLE = yes
 #KEYCODE_STRING_ENABLE = yes
+VIA_ENABLE = yes
 
 # RGB matrix: forked IS31FL3742A driver with two I2C buses
 # (keyboard.json: rgb_matrix.driver = custom)

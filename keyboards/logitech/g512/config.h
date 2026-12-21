@@ -25,6 +25,8 @@
  * the LED <-> key / chip mapping. */
 // #define G512_LED_TEST_INDEX 0
 
+#define DYNAMIC_KEYMAP_MACRO_COUNT 6
+
 #define STM32_ONBOARD_EEPROM_SIZE 4096
 
 #define RGB_MATRIX_MAXIMUM_BRIGHTNESS 230
