@@ -1,3 +1,4 @@
+
 // Copyright 2026 alvisc
 // SPDX-License-Identifier: GPL-2.0-or-later
 
@@ -13,6 +14,7 @@ enum ck351_keycodes {
     CK351_BOOT_RCTRL,
     CK351_BOOT_RSHIFT,
     CK351_BOOT_PAUSE,
+    CK351_PROFILE_NEXT, // USER08 in VIA
 };
 
 static uint8_t bootloader_chord_state;
@@ -59,9 +61,9 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
     },
     [1] = {
         /* Hold Fn (PB7, col 12): RGB controls. */
-        {_______, _______, RM_HUED, RM_HUEU, RM_SATD, RM_SATU, RM_TOGG, CK351_RGB_SOLID, RM_PREV, RM_NEXT, RM_SPDD, RM_SPDU, _______, _______, _______, _______, _______, CK351_BOOT_PAUSE, _______, _______, _______, _______},
-        {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_TYPE_MACRO_1, CK351_TYPE_MACRO_2, _______, _______, _______, _______, RM_VALD},
-        {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_TYPE_MACRO_3, CK351_TYPE_MACRO_4, _______, _______, _______, _______, RM_VALU},
+        {_______, _______, RM_HUED, RM_HUEU, RM_SATD, RM_SATU, RM_VALD, RM_VALU, RM_PREV, RM_NEXT, RM_SPDD, RM_SPDU, CK351_RGB_SOLID, CK351_PROFILE_NEXT, _______, _______, _______, CK351_BOOT_PAUSE, _______, _______, _______, _______},
+        {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_TYPE_MACRO_1, CK351_TYPE_MACRO_2, _______, _______, _______, _______, _______},
+        {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_TYPE_MACRO_3, CK351_TYPE_MACRO_4, _______, _______, _______, _______, _______},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_BOOT_RSHIFT, _______, _______, _______, _______, _______, _______, _______, _______},
         {_______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, _______, CK351_BOOT_RCTRL, _______, _______, _______, _______, _______, _______, _______, _______},
@@ -109,9 +111,15 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
         return false;
     }
 
+    if (keycode == CK351_PROFILE_NEXT && record->event.pressed) {
+        mbi_next_palette_profile();
+        return false;
+    }
+
     return true;
 }
 
+#if 0
 bool rgb_matrix_indicators_user(void) {
     led_t led_state = host_keyboard_led_state();
 
@@ -121,6 +129,7 @@ bool rgb_matrix_indicators_user(void) {
 
     return true;
 }
+#endif
 
 bool rgb_matrix_indicators_advanced_user(uint8_t led_min, uint8_t led_max) {
     if (mbi_saved_palette_active()) {

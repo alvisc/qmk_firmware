@@ -33,6 +33,24 @@
         } \
     } while (0)
 
+
+#ifndef CK351_PALETTE_PROFILES
+#    define CK351_PALETTE_PROFILES 4
+#endif
+
+bool mbi_save_host_colors_profile(uint8_t profile);
+bool mbi_load_palette_profile(uint8_t profile);
+uint8_t mbi_get_active_profile(void);
+
+// Lesezugriff fuer die Raw-HID-Konfigurationsabfrage
+#define MBI_COLOR_SOURCE_LIVE 0xFFU
+bool mbi_host_override_active(void);
+uint8_t mbi_get_valid_profiles(void);
+bool mbi_read_colors(uint8_t source, uint8_t start, uint8_t count, uint8_t *rgb);
+bool mbi_read_macro(uint8_t slot, uint8_t *length, uint8_t *text);
+void mbi_next_palette_profile(void);
+
+
 void mbi_init(void);
 void mbi_suspend(void);
 void mbi_resume(void);

@@ -12,6 +12,15 @@
 #    include "SEGGER_RTT.h"
 #endif
 
+
+#define CK351_RGB_PALETTE_MAGIC 0x434B3350UL
+#define CK351_RGB_PALETTE_HEADER_SIZE 8U
+#define CK351_PROFILE_RECORD_SIZE (CK351_RGB_PALETTE_HEADER_SIZE + MBI_LED_COUNT * 3U) // 392 Bytes
+#define CK351_MACRO_EEPROM_BASE (CK351_PALETTE_PROFILES * CK351_PROFILE_RECORD_SIZE)
+#define CK351_MACRO_RECORD_SIZE (MBI_MACRO_MAX_LENGTH + 1U)
+
+
+
 static const pin_t mux_pins[MBI_NUM_LED_GPIO_PINS] = MBI_LED_GPIO_PINS;
 
 typedef struct {
@@ -25,6 +34,8 @@ static bool mbi_initialized;
 static bool mbi_suspended;
 static bool mbi_host_override;
 static bool mbi_saved_palette_enabled;
+// Eigene Kopie des Profils: die LED-Puffer werden beim Timeout/Suspend schwarz ueberschrieben
+static uint8_t saved_palette[MBI_LED_COUNT * 3U];
 static const uint8_t mux_scan_order[MBI_NUM_LED_GPIO_PINS] = {7, 6, 5, 4, 3, 2, 1, 0};
 static uint8_t mux_scan_position;
 static uint8_t active_mux = 0;
@@ -81,10 +92,10 @@ static const GPTConfig mbi_scan_timer_config = {
     .callback  = mbi_scan_timer_cb,
 };
 
-#define CK351_RGB_PALETTE_MAGIC 0x434B3350UL
-#define CK351_RGB_PALETTE_HEADER_SIZE 8U
-#define CK351_MACRO_EEPROM_BASE (CK351_RGB_PALETTE_HEADER_SIZE + MBI_LED_COUNT * 3U)
-#define CK351_MACRO_RECORD_SIZE (MBI_MACRO_MAX_LENGTH + 1U)
+//#define CK351_RGB_PALETTE_MAGIC 0x434B3350UL
+//#define CK351_RGB_PALETTE_HEADER_SIZE 8U
+//#define CK351_MACRO_EEPROM_BASE (CK351_RGB_PALETTE_HEADER_SIZE + MBI_LED_COUNT * 3U)
+//#define CK351_MACRO_RECORD_SIZE (MBI_MACRO_MAX_LENGTH + 1U)
 
 static uint32_t mbi_palette_checksum(const uint8_t *data, size_t length) {
     uint32_t checksum = 2166136261UL;
@@ -94,6 +105,7 @@ static uint32_t mbi_palette_checksum(const uint8_t *data, size_t length) {
     return checksum;
 }
 
+#if 0
 static void mbi_load_saved_palette(void) {
     uint32_t header[2];
     uint8_t palette[MBI_LED_COUNT * 3U];
@@ -118,6 +130,8 @@ static void mbi_load_saved_palette(void) {
     }
     mbi_saved_palette_enabled = true;
 }
+
+#endif
 
 __attribute__((used)) void mbi_shift_data(uint16_t data, uint8_t shift_amount) {
     while (shift_amount-- > 0) {
@@ -448,6 +462,8 @@ void mbi_set_host_override(bool enabled) {
     mbi_saved_palette_enabled = false;
 }
 
+
+#if 0
 bool mbi_save_host_colors(void) {
     uint8_t palette[MBI_LED_COUNT * 3U];
     __disable_irq();
@@ -490,6 +506,7 @@ bool mbi_save_host_colors(void) {
     __enable_irq();
     return true;
 }
+#endif
 
 bool mbi_saved_palette_active(void) {
     return mbi_saved_palette_enabled;
@@ -499,9 +516,9 @@ bool mbi_get_saved_color(uint8_t index, uint8_t *red, uint8_t *green, uint8_t *b
     if (!mbi_saved_palette_enabled || index >= MBI_LED_COUNT) {
         return false;
     }
-    *red = led_buffers[1][index].red >> 8;
-    *green = led_buffers[1][index].green >> 8;
-    *blue = led_buffers[1][index].blue >> 8;
+    *red = saved_palette[index * 3U];
+    *green = saved_palette[index * 3U + 1U];
+    *blue = saved_palette[index * 3U + 2U];
     return true;
 }
 
@@ -590,21 +607,6 @@ __attribute__((noinline, used)) uint32_t mbi_debug_value(uint32_t selector) {
     }
 }
 
-__attribute__((used)) void mbi_init(void) {
-    mbi_init_pins();
-    mbi_init_gclk();
-    mbi_write_configuration();
-    mbi_send_startup_black_frame();
-    mbi_load_saved_palette();
-    mbi_initialized = true;
-    mbi_init_scan_timer();
-#ifdef CK351_DEBUG_RTT
-    SEGGER_RTT_printf(0, "MBI init: MBIA5042_PWRCTRL_PIN=%u CFG=2a50x3 PB14_MFP=%lx CLKSEL1=%08lx\r\n",
-                      gpio_read_pin(MBIA5042_PWRCTRL_PIN),
-                      (unsigned long)((*(volatile uint32_t *)0x5000003CUL >> 24) & 0xFUL),
-                      (unsigned long)*(volatile uint32_t *)0x50000214UL);
-#endif
-}
 
 void mbi_suspend(void) {
     if (!mbi_initialized || mbi_suspended) {
@@ -685,6 +687,215 @@ void mbi_housekeeping(void) {
 #endif
 }
 
+
+static uint8_t current_palette_profile = 0;
+
+// Speichert aktives Profil im 32-Bit User-EEPROM (0..7 = Profil, 0xFF = QMK Standard-Effekt)
+static void mbi_persist_active_profile(uint8_t profile) {
+    eeconfig_update_kb((uint32_t)profile);
+}
+
+bool mbi_load_palette_profile(uint8_t profile) {
+    if (profile >= CK351_PALETTE_PROFILES) {
+        return false;
+    }
+    uint32_t base_offset = (uint32_t)profile * CK351_PROFILE_RECORD_SIZE;
+    uint32_t header[2];
+    uint8_t palette[MBI_LED_COUNT * 3U];
+
+    eeconfig_read_user_datablock(header, base_offset, sizeof(header));
+    if (header[0] != CK351_RGB_PALETTE_MAGIC) {
+        return false;
+    }
+
+    eeconfig_read_user_datablock(palette, base_offset + CK351_RGB_PALETTE_HEADER_SIZE, sizeof(palette));
+    if (header[1] != mbi_palette_checksum(palette, sizeof(palette))) {
+        return false;
+    }
+
+    memcpy(saved_palette, palette, sizeof(saved_palette));
+    __disable_irq();
+    for (uint8_t led = 0; led < MBI_LED_COUNT; led++) {
+        mbi_led_t color = {
+            .red   = (uint16_t)palette[led * 3U] << 8,
+            .green = (uint16_t)palette[led * 3U + 1U] << 8,
+            .blue  = (uint16_t)palette[led * 3U + 2U] << 8,
+        };
+        led_buffers[0][led] = color;
+        led_buffers[1][led] = color;
+    }
+    current_palette_profile   = profile;
+    mbi_host_override         = false;
+    mbi_saved_palette_enabled = true;
+    __enable_irq();
+
+    mbi_persist_active_profile(profile);
+    return true;
+}
+
+static void mbi_load_saved_palette(void) {
+    uint8_t saved_prof = (uint8_t)(eeconfig_read_kb() & 0xFFU);
+    if (saved_prof == 0xFFU) {
+        // Nutzer hatte zuletzt QMK-Effekt aktiv
+        current_palette_profile = CK351_PALETTE_PROFILES;
+        return;
+    }
+    if (saved_prof < CK351_PALETTE_PROFILES && mbi_load_palette_profile(saved_prof)) {
+        return;
+    }
+    // Fallback auf Profil 0
+    mbi_load_palette_profile(0);
+}
+
+bool mbi_save_host_colors_profile(uint8_t profile) {
+    if (profile >= CK351_PALETTE_PROFILES) {
+        return false;
+    }
+    uint32_t base_offset = (uint32_t)profile * CK351_PROFILE_RECORD_SIZE;
+    uint8_t palette[MBI_LED_COUNT * 3U];
+
+    __disable_irq();
+    for (uint8_t led = 0; led < MBI_LED_COUNT; led++) {
+        palette[led * 3U]      = led_buffers[1][led].red >> 8;
+        palette[led * 3U + 1U] = led_buffers[1][led].green >> 8;
+        palette[led * 3U + 2U] = led_buffers[1][led].blue >> 8;
+    }
+    __enable_irq();
+
+    const uint32_t invalid_header[2] = {0, 0};
+    const uint32_t header[2] = {
+        CK351_RGB_PALETTE_MAGIC,
+        mbi_palette_checksum(palette, sizeof(palette)),
+    };
+    eeconfig_update_user_datablock(invalid_header, base_offset, sizeof(invalid_header));
+    eeconfig_update_user_datablock(palette, base_offset + CK351_RGB_PALETTE_HEADER_SIZE, sizeof(palette));
+    eeconfig_update_user_datablock(header, base_offset, sizeof(header));
+
+    uint32_t verify_header[2];
+    eeconfig_read_user_datablock(verify_header, base_offset, sizeof(verify_header));
+    eeconfig_read_user_datablock(palette, base_offset + CK351_RGB_PALETTE_HEADER_SIZE, sizeof(palette));
+    if (verify_header[0] != CK351_RGB_PALETTE_MAGIC ||
+        verify_header[1] != mbi_palette_checksum(palette, sizeof(palette))) {
+        return false;
+    }
+
+    memcpy(saved_palette, palette, sizeof(saved_palette));
+    __disable_irq();
+    for (uint8_t led = 0; led < MBI_LED_COUNT; led++) {
+        mbi_led_t color = {
+            .red   = (uint16_t)palette[led * 3U] << 8,
+            .green = (uint16_t)palette[led * 3U + 1U] << 8,
+            .blue  = (uint16_t)palette[led * 3U + 2U] << 8,
+        };
+        led_buffers[0][led] = color;
+        led_buffers[1][led] = color;
+    }
+    current_palette_profile   = profile;
+    mbi_host_override         = false;
+    mbi_saved_palette_enabled = true;
+    __enable_irq();
+
+    mbi_persist_active_profile(profile);
+    return true;
+}
+
+bool mbi_host_override_active(void) {
+    return mbi_host_override;
+}
+
+// Bit n = Profil n hat einen gueltigen Header (Pruefsumme wird erst beim Lesen geprueft)
+uint8_t mbi_get_valid_profiles(void) {
+    uint8_t mask = 0;
+    for (uint8_t profile = 0; profile < CK351_PALETTE_PROFILES; profile++) {
+        uint32_t magic = 0;
+        eeconfig_read_user_datablock(&magic, (uint32_t)profile * CK351_PROFILE_RECORD_SIZE, sizeof(magic));
+        if (magic == CK351_RGB_PALETTE_MAGIC) {
+            mask |= (uint8_t)(1U << profile);
+        }
+    }
+    return mask;
+}
+
+// Liest nur, aendert weder LEDs noch aktives Profil. start/count muss der Aufrufer pruefen.
+bool mbi_read_colors(uint8_t source, uint8_t start, uint8_t count, uint8_t *rgb) {
+    if (source == MBI_COLOR_SOURCE_LIVE) {
+        for (uint8_t i = 0; i < count; i++) {
+            rgb[i * 3U]      = led_buffers[1][start + i].red >> 8;
+            rgb[i * 3U + 1U] = led_buffers[1][start + i].green >> 8;
+            rgb[i * 3U + 2U] = led_buffers[1][start + i].blue >> 8;
+        }
+        return true;
+    }
+    if (source >= CK351_PALETTE_PROFILES) {
+        return false;
+    }
+
+    uint32_t base_offset = (uint32_t)source * CK351_PROFILE_RECORD_SIZE;
+    uint32_t header[2];
+    eeconfig_read_user_datablock(header, base_offset, sizeof(header));
+    if (header[0] != CK351_RGB_PALETTE_MAGIC) {
+        return false;
+    }
+    // Pruefsumme nur beim ersten Block pruefen, spart EEPROM-Zugriffe
+    if (start == 0U) {
+        uint8_t palette[MBI_LED_COUNT * 3U];
+        eeconfig_read_user_datablock(palette, base_offset + CK351_RGB_PALETTE_HEADER_SIZE, sizeof(palette));
+        if (header[1] != mbi_palette_checksum(palette, sizeof(palette))) {
+            return false;
+        }
+    }
+    eeconfig_read_user_datablock(rgb, base_offset + CK351_RGB_PALETTE_HEADER_SIZE + start * 3U, count * 3U);
+    return true;
+}
+
+// text muss MBI_MACRO_MAX_LENGTH Bytes fassen
+bool mbi_read_macro(uint8_t slot, uint8_t *length, uint8_t *text) {
+    if (slot == 0U || slot > MBI_MACRO_SLOTS) {
+        return false;
+    }
+
+    uint8_t record[CK351_MACRO_RECORD_SIZE];
+    uint32_t offset = CK351_MACRO_EEPROM_BASE + (slot - 1U) * CK351_MACRO_RECORD_SIZE;
+    eeconfig_read_user_datablock(record, offset, sizeof(record));
+    if (record[0] > MBI_MACRO_MAX_LENGTH) {
+        return false;
+    }
+
+    *length = record[0];
+    memcpy(text, &record[1], record[0]);
+    return true;
+}
+
+// Abwärtskompatibler Wrapper für bisherigen Aufruf ohne Parameter
+bool mbi_save_host_colors(void) {
+    return mbi_save_host_colors_profile(0);
+}
+
+uint8_t mbi_get_active_profile(void) {
+    return current_palette_profile;
+}
+
+void mbi_next_palette_profile(void) {
+    for (uint8_t step = 1; step <= CK351_PALETTE_PROFILES + 1; step++) {
+        uint8_t next = (current_palette_profile + step) % (CK351_PALETTE_PROFILES + 1);
+        if (next == CK351_PALETTE_PROFILES) {
+            // Zurück zu QMK-Effekten
+            mbi_set_host_override(false);
+            current_palette_profile = next;
+            mbi_persist_active_profile(0xFFU);
+            return;
+        }
+        if (mbi_load_palette_profile(next)) {
+            return;
+        }
+    }
+}
+
+
+
+
+
+
 //const rgb_matrix_driver_t rgb_matrix_driver __attribute__((used, externally_visible)) = {
 const rgb_matrix_driver_t rgb_matrix_driver = {
     .init          = mbi_init,
@@ -692,3 +903,21 @@ const rgb_matrix_driver_t rgb_matrix_driver = {
     .set_color_all = mbi_set_color_all,
     .flush         = mbi_flush,
 };
+
+
+
+__attribute__((used)) void mbi_init(void) {
+    mbi_init_pins();
+    mbi_init_gclk();
+    mbi_write_configuration();
+    mbi_send_startup_black_frame();
+    mbi_load_saved_palette();
+    mbi_initialized = true;
+    mbi_init_scan_timer();
+#ifdef CK351_DEBUG_RTT
+    SEGGER_RTT_printf(0, "MBI init: MBIA5042_PWRCTRL_PIN=%u CFG=2a50x3 PB14_MFP=%lx CLKSEL1=%08lx\r\n",
+                      gpio_read_pin(MBIA5042_PWRCTRL_PIN),
+                      (unsigned long)((*(volatile uint32_t *)0x5000003CUL >> 24) & 0xFUL),
+                      (unsigned long)*(volatile uint32_t *)0x50000214UL);
+#endif
+}

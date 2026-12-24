@@ -5,6 +5,7 @@
 #include "raw_hid.h"
 #include "rgb_matrix.h"
 #include "fmc.h"
+#include "keymap_introspection.h"
 
 #ifdef CK351_DEBUG_RTT
 #    include "SEGGER_RTT.h"
@@ -81,26 +82,6 @@ volatile uint8_t  raw_rx_last_status;
 __attribute__((used)) volatile uint32_t ck351_suspend_power_down_count;
 __attribute__((used)) volatile uint32_t ck351_suspend_wakeup_count;
 
-#ifdef CK351_USB_DEBUG
-extern matrix_row_t raw_matrix[MATRIX_ROWS];
-
-typedef struct {
-    uint32_t attempts;
-    uint32_t debounced_rows[MATRIX_ROWS];
-    uint32_t raw_rows[MATRIX_ROWS];
-} ck351_usb_wakeup_trace_t;
-
-__attribute__((used)) volatile ck351_usb_wakeup_trace_t ck351_usb_wakeup_trace;
-
-void ck351_usb_debug_record_wakeup(void) {
-    for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
-        ck351_usb_wakeup_trace.debounced_rows[row] = matrix_get_row(row);
-        ck351_usb_wakeup_trace.raw_rows[row] = raw_matrix[row];
-    }
-    ck351_usb_wakeup_trace.attempts++;
-}
-#endif
-
 enum {
     CK351_RAW_RGB_SET_LED = 0x01,
     CK351_RAW_RGB_SET_ALL = 0x02,
@@ -108,7 +89,17 @@ enum {
     CK351_RAW_RGB_SAVE = 0x04,
     CK351_RAW_SET_MACRO = 0x05,
     CK351_RAW_BOOTLOADER = 0x06,
+    CK351_RAW_RGB_LOAD_PROFILE = 0x07,
+    CK351_RAW_RGB_SET_BULK = 0x08,
+    CK351_RAW_GET_KEYCODE = 0x09,
+    CK351_RAW_GET_CONFIG = 0x0A,
+    CK351_RAW_GET_COLORS = 0x0B,
+    CK351_RAW_GET_MACRO = 0x0C,
 };
+
+#define CK351_RAW_PROTOCOL_VERSION 1U
+#define CK351_RAW_COLORS_PER_REPORT 9U // (32 - 4 Byte Kopf) / 3
+_Static_assert(MBI_MACRO_MAX_LENGTH <= CK351_RAW_HID_REPORT_SIZE - 3U, "Makro passt nicht in einen Report");
 
 enum {
     CK351_RAW_OK = 0x00,
@@ -116,6 +107,8 @@ enum {
     CK351_RAW_RGB_BAD_LED_INDEX = 0x02,
     CK351_RAW_RGB_SAVE_FAILED = 0x03,
     CK351_RAW_BAD_MACRO = 0x04,
+    CK351_RAW_RGB_LOAD_FAILED = 0x05,
+    CK351_RAW_BAD_KEY_POSITION = 0x06,
 };
 
 void raw_hid_receive(uint8_t *data, uint8_t length) {
@@ -157,12 +150,12 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             mbi_set_host_override(false);
             rgb_matrix_enable_noeeprom();
             break;
-
+#if 0
         case CK351_RAW_RGB_SAVE:
             pending_save_palette = true;
             defer_response = true;
             break;
-
+#endif
         case CK351_RAW_SET_MACRO:
             if (data[1] == 0U || data[1] > MBI_MACRO_SLOTS || data[2] > MBI_MACRO_MAX_LENGTH) {
                 status = CK351_RAW_BAD_MACRO;
@@ -189,6 +182,93 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
         case CK351_RAW_BOOTLOADER:
             pending_bootloader_jump = true;
             defer_response = true;
+            break;
+        
+        case CK351_RAW_RGB_SAVE: { // data[1] = Profil 0..7, default 0
+            uint8_t profile = data[1];
+            status = mbi_save_host_colors_profile(profile) ? CK351_RAW_OK : CK351_RAW_RGB_SAVE_FAILED;
+            break;
+        }
+        case CK351_RAW_RGB_LOAD_PROFILE: { // data[1] = Profil 0..7
+            uint8_t profile = data[1];
+            status = mbi_load_palette_profile(profile) ? CK351_RAW_OK : CK351_RAW_RGB_LOAD_FAILED;
+            break;
+        }
+        case CK351_RAW_RGB_SET_BULK: { // [1]=count (max 7), [2..29]=[idx,R,G,B] * count
+            uint8_t count = data[1];
+            if (count > 7U) {
+                status = CK351_RAW_RGB_BAD_LED_INDEX;
+                break;
+            }
+            mbi_set_host_override(true);
+            for (uint8_t i = 0; i < count; i++) {
+                uint8_t idx = data[2 + i * 4U];
+                if (idx >= MBI_LED_COUNT) {
+                    status = CK351_RAW_RGB_BAD_LED_INDEX;
+                    break;
+                }
+                mbi_host_set_color(idx, data[3 + i * 4U], data[4 + i * 4U], data[5 + i * 4U]);
+            }
+            mbi_host_flush();
+            break;
+        }
+
+        case CK351_RAW_GET_KEYCODE: { // [1]=layer [2]=row [3]=col
+            uint8_t layer = data[1], row = data[2], col = data[3];
+            memset(data, 0, length);
+            data[0] = CK351_RAW_GET_KEYCODE | 0x80U;
+            if (layer < keymap_layer_count() && row < MATRIX_ROWS && col < MATRIX_COLS) {
+                uint16_t kc = keymap_key_to_keycode(layer, (keypos_t){ .row = row, .col = col });
+                data[2] = kc >> 8;
+                data[3] = kc & 0xFF;
+            } else {
+                data[1] = CK351_RAW_BAD_KEY_POSITION;
+            }
+            raw_hid_send(data, length);
+            defer_response = true; // schon beantwortet
+            break;
+        }
+
+
+        case CK351_RAW_GET_CONFIG:
+            response[2] = CK351_RAW_PROTOCOL_VERSION;
+            response[3] = MBI_LED_COUNT;
+            response[4] = CK351_PALETTE_PROFILES;
+            response[5] = mbi_get_active_profile(); // == Profilanzahl: QMK-Effekt
+            response[6] = (mbi_host_override_active() ? 0x01U : 0U) |
+                          (mbi_saved_palette_active() ? 0x02U : 0U) |
+                          (rgb_matrix_is_enabled() ? 0x04U : 0U);
+            response[7]  = rgb_matrix_get_mode();
+            response[8]  = rgb_matrix_get_hue();
+            response[9]  = rgb_matrix_get_sat();
+            response[10] = rgb_matrix_get_val();
+            response[11] = rgb_matrix_get_speed();
+            response[12] = get_highest_layer(default_layer_state);
+            response[13] = get_highest_layer(layer_state | default_layer_state);
+            response[14] = keymap_layer_count();
+            response[15] = MBI_MACRO_SLOTS;
+            response[16] = mbi_get_valid_profiles();
+            break;
+
+        case CK351_RAW_GET_COLORS: { // [1]=Quelle (0xFF=live, 0..7=Profil) [2]=Start [3]=Anzahl 1..9
+            uint8_t source = data[1], start = data[2], count = data[3];
+            if (count == 0U || count > CK351_RAW_COLORS_PER_REPORT || start >= MBI_LED_COUNT || count > MBI_LED_COUNT - start) {
+                status = CK351_RAW_RGB_BAD_LED_INDEX;
+                break;
+            }
+            if (!mbi_read_colors(source, start, count, &response[4])) {
+                status = CK351_RAW_RGB_LOAD_FAILED;
+                break;
+            }
+            response[2] = start;
+            response[3] = count;
+            break;
+        }
+
+        case CK351_RAW_GET_MACRO: // [1]=Slot 1..4, Antwort: [2]=Laenge [3..]=Text
+            if (!mbi_read_macro(data[1], &response[2], &response[3])) {
+                status = CK351_RAW_BAD_MACRO;
+            }
             break;
 
         default:
